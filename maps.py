@@ -568,8 +568,21 @@ def cut_extracts(parent: str, a) -> tuple[dict[str, Path], str]:
     return cache[parent]
 
 
+def cuts_at_once() -> int:
+    """
+    How many regions osmium cuts out in one pass. Its memory grows with the extracts times the
+    highest node id (a bit per id per set, several sets each with the smart strategy; OSM's node ids
+    are past 13 billion): about 5 GB each, as many as fit in the machine's memory less 3 GB.
+    """
+    try:
+        kb = next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemTotal:"))
+    except (OSError, StopIteration, ValueError):
+        return 1
+    return max(1, int((kb / (1 << 20) - 3) // 5))
+
+
 def cut_all(parent: str, a) -> tuple[dict[str, Path], str]:
-    """[cut_extracts]' work: download [parent], cut this job's regions out of it."""
+    """[cut_extracts]' work: download [parent], cut this job's regions out of it, a few a pass."""
     folder = Path(a.work) / "cuts" / parent.replace("/", "__")
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
@@ -577,14 +590,21 @@ def cut_all(parent: str, a) -> tuple[dict[str, Path], str]:
     date = data_date(src)
     wanted = [r for r in getattr(a, "job", []) if cut_from(r) == parent]
     files = {r: folder / f"{r.replace('/', '__')}.osm.pbf" for r in wanted}
-    config = {"directory": str(folder), "extracts": [
-        {"output": files[r].name, "polygon": {"file_name": str(POLYS / f"{r}.poly"), "file_type": "poly"}}
-        for r in wanted
-    ]}
-    (folder / "cuts.json").write_text(json.dumps(config, indent=1))
-    log(f"  cutting {len(wanted)} region(s) out of {parent} ({src.stat().st_size / MB:.0f} MB)")
-    subprocess.run(["osmium", "extract", "--config", str(folder / "cuts.json"), "--strategy", "smart",
-                    "--overwrite", "--no-progress", str(src)], check=True)
+    n = cuts_at_once()
+    log(f"  cutting {len(wanted)} region(s) out of {parent} ({src.stat().st_size / MB:.0f} MB), {n} a pass")
+    for i in range(0, len(wanted), n):
+        group = wanted[i:i + n]
+        t0 = time.time()
+        config = {"directory": str(folder), "extracts": [
+            {"output": files[r].name, "polygon": {"file_name": str(POLYS / f"{r}.poly"), "file_type": "poly"}}
+            for r in group
+        ]}
+        cfg = folder / f"cuts-{i}.json"
+        cfg.write_text(json.dumps(config, indent=1))
+        # --verbose: osmium says its peak memory at the end.
+        subprocess.run(["osmium", "extract", "--config", str(cfg), "--strategy", "smart", "--overwrite",
+                        "--no-progress", "--verbose", str(src)], check=True)
+        log(f"  cut {' '.join(r.rsplit('/', 1)[-1] for r in group)} in {time.time() - t0:.0f} s")
     src.unlink()
     return files, date
 
@@ -760,7 +780,9 @@ def jobs(sizes: dict[str, int], job_bytes: int) -> list[list[str]]:
         u = f"cut:{parent}" if parent else r
         units[u] = sizes[r]
         members.setdefault(u, []).append(r)
-    return [[r for u in b for r in members[u]] for b in pack(units, job_bytes)]
+    # A job's own extracts first: a cut that goes wrong doesn't take them with it.
+    return [sorted((r for u in b for r in members[u]), key=lambda r: (cut_from(r) is not None, r))
+            for b in pack(units, job_bytes)]
 
 
 def cmd_plan(a):

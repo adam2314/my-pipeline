@@ -174,6 +174,14 @@ class Plan(unittest.TestCase):
         self.assertIn(["central-america/aruba", "central-america/cayman-islands"], batches)
         self.assertEqual(sorted(sizes), sorted(r for b in batches for r in b))
         self.assertEqual(2, len(batches))
+        # With room for others in the job: its own extracts first, the cuts after.
+        sizes = {"central-america/cayman-islands": 760 * mb, "central-america/aruba": 760 * mb,
+                 "europe/united-kingdom/bermuda": 2 * mb, "europe/united-kingdom/falklands": 5 * mb}
+        self.assertEqual([["europe/united-kingdom/bermuda", "europe/united-kingdom/falklands",
+                           "central-america/aruba", "central-america/cayman-islands"]], maps.jobs(sizes, 800 * mb))
+
+    def test_a_few_cuts_a_pass(self):
+        self.assertGreaterEqual(maps.cuts_at_once(), 1)
 
 
 class Cuts(unittest.TestCase):
