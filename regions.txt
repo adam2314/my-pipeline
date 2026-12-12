@@ -4,7 +4,9 @@
 # are updated by these. Regions too big for the free build machines are listed in the catalog
 # as needing funding (maps.py plan --max-mb).
 # Added to mapsforge's list: Poland's and England's regions, whose whole files are too big to
-# build for free (mapsforge offers them only whole).
+# build for free (mapsforge offers them only whole); Bermuda and the Falklands; and the Caribbean
+# islands Geofabrik has no extract of (only the whole of Central America), cut out of it by their
+# outlines in polys/ (cuts.py).
 africa/algeria
 africa/angola
 africa/benin
@@ -175,17 +177,36 @@ australia-oceania/tonga
 australia-oceania/tuvalu
 australia-oceania/vanuatu
 australia-oceania/wallis-et-futuna
+central-america/anguilla
+central-america/antigua-and-barbuda
+central-america/aruba
 central-america/bahamas
+central-america/barbados
 central-america/belize
+central-america/bonaire
+central-america/british-virgin-islands
+central-america/cayman-islands
 central-america/costa-rica
 central-america/cuba
+central-america/curacao
+central-america/dominica
 central-america/el-salvador
+central-america/grenada
 central-america/guatemala
 central-america/haiti-and-domrep
 central-america/honduras
 central-america/jamaica
+central-america/montserrat
 central-america/nicaragua
 central-america/panama
+central-america/saba-and-sint-eustatius
+central-america/saint-barthelemy
+central-america/saint-kitts-and-nevis
+central-america/saint-lucia
+central-america/saint-martin
+central-america/saint-vincent-and-the-grenadines
+central-america/trinidad-and-tobago
+central-america/turks-and-caicos-islands
 europe/albania
 europe/alps
 europe/andorra
@@ -330,6 +351,7 @@ europe/sweden
 europe/switzerland
 europe/turkey
 europe/ukraine
+europe/united-kingdom/bermuda
 europe/united-kingdom/england
 europe/united-kingdom/england/bedfordshire
 europe/united-kingdom/england/berkshire
@@ -378,6 +400,7 @@ europe/united-kingdom/england/west-sussex
 europe/united-kingdom/england/west-yorkshire
 europe/united-kingdom/england/wiltshire
 europe/united-kingdom/england/worcestershire
+europe/united-kingdom/falklands
 europe/united-kingdom/scotland
 europe/united-kingdom/wales
 north-america/canada/alberta

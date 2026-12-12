@@ -14,8 +14,8 @@ GitHub releases, listed in catalog.json for the app. See README.md.
   maps.py region  europe/malta --tools DIR --land DIR --work DIR --out DIR     (one region, locally)
   maps.py catalog --plan plan.json --results DIR [--previous old.json] --out catalog.json
 
-Needs Python 3.10+ with `pip install osmium shapely pyshp`, Java 17+, and for uploads the GitHub
-CLI (gh).
+Needs Python 3.10+ with `pip install osmium shapely pyshp`, Java 17+, osmium-tool for the regions
+cut out of a bigger extract (polys/, see cuts.py), and for uploads the GitHub CLI (gh).
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+POLYS = HERE / "polys"  # the outlines of the regions cut out of a bigger extract (cuts.py)
 GEOFABRIK = "https://download.geofabrik.de/"
 LAND_URL = "https://osmdata.openstreetmap.de/download/land-polygons-split-4326.zip"
 OSMOSIS_URL = "https://github.com/openstreetmap/osmosis/releases/download/0.49.2/osmosis-0.49.2.zip"
@@ -123,6 +124,17 @@ def read_regions(path: Path) -> list[str]:
         if line and not line.startswith("#"):
             out.append(line)
     return out
+
+
+def cut_from(path: str) -> str | None:
+    """
+    The Geofabrik extract a region is cut out of, when it has an outline of its own in polys/
+    (places Geofabrik has no extract of, such as the Caribbean islands, which are only in
+    central-america; see cuts.py): the path one level up. None for Geofabrik's own extracts.
+    """
+    if (POLYS / f"{path}.poly").is_file():
+        return path.rsplit("/", 1)[0]
+    return None
 
 
 def file_name(area_path: str) -> str:
@@ -528,6 +540,55 @@ def write_map(tools: Path, pbf: Path, extra: Path, out: Path, box, kind: str, he
 # ---- one region ----------------------------------------------------------------------------------
 
 
+def extract(path: str, folder: Path) -> Path:
+    """Geofabrik's extract of [path], downloaded into [folder], its checksum checked."""
+    name = path.rsplit("/", 1)[-1]
+    pbf = fetch(GEOFABRIK + path + "-latest.osm.pbf", folder / f"{name}-latest.osm.pbf")
+    md5 = fetch(GEOFABRIK + path + "-latest.osm.pbf.md5", folder / f"{name}.md5").read_text().split()[0]
+    if md5_of(pbf) != md5:
+        raise RuntimeError("checksum mismatch")
+    return pbf
+
+
+def cut_extracts(parent: str, a) -> tuple[dict[str, Path], str]:
+    """
+    The regions of this job cut out of Geofabrik's [parent] extract (a.job: the job's regions):
+    each one's .osm.pbf, cut by osmium in one go for all of them, and the date of their data (the
+    parent's). The parent is downloaded once a job; the cut files stay until the job ends.
+    """
+    cache = a.__dict__.setdefault("cuts", {})
+    if parent in cache and isinstance(cache[parent], Exception):
+        raise RuntimeError(f"cutting {parent} failed: {cache[parent]}")  # once, not again for each region
+    if parent not in cache:
+        try:
+            cache[parent] = cut_all(parent, a)
+        except Exception as e:  # noqa: BLE001
+            cache[parent] = e
+            raise
+    return cache[parent]
+
+
+def cut_all(parent: str, a) -> tuple[dict[str, Path], str]:
+    """[cut_extracts]' work: download [parent], cut this job's regions out of it."""
+    folder = Path(a.work) / "cuts" / parent.replace("/", "__")
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    src = extract(parent, folder)
+    date = data_date(src)
+    wanted = [r for r in getattr(a, "job", []) if cut_from(r) == parent]
+    files = {r: folder / f"{r.replace('/', '__')}.osm.pbf" for r in wanted}
+    config = {"directory": str(folder), "extracts": [
+        {"output": files[r].name, "polygon": {"file_name": str(POLYS / f"{r}.poly"), "file_type": "poly"}}
+        for r in wanted
+    ]}
+    (folder / "cuts.json").write_text(json.dumps(config, indent=1))
+    log(f"  cutting {len(wanted)} region(s) out of {parent} ({src.stat().st_size / MB:.0f} MB)")
+    subprocess.run(["osmium", "extract", "--config", str(folder / "cuts.json"), "--strategy", "smart",
+                    "--overwrite", "--no-progress", str(src)], check=True)
+    src.unlink()
+    return files, date
+
+
 def build_region(path: str, a, size: int | None = None) -> list[dict]:
     """Downloads and builds one region; returns its maps (one, or one per part across the antimeridian)."""
     t0 = time.time()
@@ -538,14 +599,19 @@ def build_region(path: str, a, size: int | None = None) -> list[dict]:
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     try:
-        pbf = fetch(GEOFABRIK + path + "-latest.osm.pbf", work / f"{name}-latest.osm.pbf")
-        md5 = fetch(GEOFABRIK + path + "-latest.osm.pbf.md5", work / f"{name}.md5").read_text().split()[0]
-        if md5_of(pbf) != md5:
-            raise RuntimeError("checksum mismatch")
-        poly = fetch(GEOFABRIK + path + ".poly", work / f"{name}.poly")
+        parent = cut_from(path)
+        if parent:
+            files, date = cut_extracts(parent, a)
+            if path not in files:
+                raise RuntimeError(f"not cut out of {parent}: not one of this job's regions")
+            pbf = files[path].replace(work / files[path].name)  # deleted with the work folder
+            poly = POLYS / f"{path}.poly"
+        else:
+            pbf = extract(path, work)
+            poly = fetch(GEOFABRIK + path + ".poly", work / f"{name}.poly")
+            date = data_date(pbf)
         size = pbf.stat().st_size
         boxes = poly_boxes(poly.read_text(encoding="utf-8", errors="replace"))
-        date = data_date(pbf)
         log(f"  {size / MB:.0f} MB of OSM data from {date}, {len(boxes)} area(s)")
         trails = trail_ways(pbf)
         borders = border_ways(pbf)
@@ -599,6 +665,7 @@ def upload(tag: str, files: list[Path]):
 def cmd_build(a):
     plan = json.loads(Path(a.plan).read_text())
     regions = plan["batches"][a.batch]
+    a.job = regions
     results_dir = Path(a.results)
     results_dir.mkdir(parents=True, exist_ok=True)
     for path in regions:
@@ -619,11 +686,16 @@ def cmd_build(a):
             record["error"] = str(e)[:500]
         (results_dir / (path.replace("/", "__") + ".json")).write_text(json.dumps(record, indent=1))
         shutil.rmtree(Path(a.out) / "tmp", ignore_errors=True)
+    shutil.rmtree(Path(a.work) / "cuts", ignore_errors=True)
 
 
 def cmd_region(a):
-    for m in build_region(a.path, a):
-        log(json.dumps(m))
+    a.job = [a.path]
+    try:
+        for m in build_region(a.path, a):
+            log(json.dumps(m))
+    finally:
+        shutil.rmtree(Path(a.work) / "cuts", ignore_errors=True)
 
 
 # ---- tools and data ----------------------------------------------------------------------------
@@ -676,6 +748,21 @@ def pack(sizes: dict[str, int], job_bytes: int) -> list[list[str]]:
     return batches
 
 
+def jobs(sizes: dict[str, int], job_bytes: int) -> list[list[str]]:
+    """
+    The regions shared out over jobs ([pack]), those cut out of one extract together in one job, so
+    it's downloaded and cut once ([sizes] gives each of them the whole extract's size).
+    """
+    units: dict[str, int] = {}
+    members: dict[str, list[str]] = {}
+    for r in sorted(sizes):
+        parent = cut_from(r)
+        u = f"cut:{parent}" if parent else r
+        units[u] = sizes[r]
+        members.setdefault(u, []).append(r)
+    return [[r for u in b for r in members[u]] for b in pack(units, job_bytes)]
+
+
 def cmd_plan(a):
     regions = read_regions(Path(a.regions))
     only = set(a.only.split()) if a.only else None
@@ -685,14 +772,18 @@ def cmd_plan(a):
             raise SystemExit(f"not in {a.regions}: {' '.join(sorted(unknown))}")
         regions = [r for r in regions if r in only]
     sizes: dict[str, int | None] = {}
+    heads: dict[str, int | None] = {}
     for r in regions:
-        sizes[r] = head_size(GEOFABRIK + r + "-latest.osm.pbf")
-        time.sleep(0.2)
+        src = cut_from(r) or r  # a region cut out of a bigger extract needs all of it
+        if src not in heads:
+            heads[src] = head_size(GEOFABRIK + src + "-latest.osm.pbf")
+            time.sleep(0.2)
+        sizes[r] = heads[src]
     build = [r for r in regions if sizes[r] is not None and sizes[r] <= a.max_mb * MB]
     too_big = [r for r in regions if sizes[r] is not None and sizes[r] > a.max_mb * MB]
     missing = [r for r in regions if sizes[r] is None]
-    batches = pack({r: sizes[r] for r in build}, a.job_mb * MB)
-    loads = [sum(sizes[r] for r in b) for b in batches]
+    batches = jobs({r: sizes[r] for r in build}, a.job_mb * MB)
+    loads = [sum({cut_from(r) or r: sizes[r] for r in b}.values()) for b in batches]  # an extract once a job
     if len(batches) > 250:
         raise SystemExit(f"{len(batches)} jobs: more than a workflow can run, raise --job-mb")
     month = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m")

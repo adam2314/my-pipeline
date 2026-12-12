@@ -161,6 +161,79 @@ class Plan(unittest.TestCase):
         self.assertIn("europe/poland/malopolskie", regions)
         self.assertTrue(all(r == r.strip() and not r.endswith("/") for r in regions))
 
+    def test_regions_cut_out_of_their_parent(self):
+        self.assertEqual("central-america", maps.cut_from("central-america/cayman-islands"))
+        self.assertIsNone(maps.cut_from("central-america/jamaica"))
+        self.assertIsNone(maps.cut_from("europe/united-kingdom/bermuda"))
+
+    def test_cut_out_of_one_extract_in_one_job(self):
+        mb = maps.MB
+        sizes = {"central-america/cayman-islands": 797 * mb, "central-america/aruba": 797 * mb,
+                 "central-america/jamaica": 40 * mb, "europe/malta": 10 * mb}
+        batches = maps.jobs(sizes, 800 * mb)
+        self.assertIn(["central-america/aruba", "central-america/cayman-islands"], batches)
+        self.assertEqual(sorted(sizes), sorted(r for b in batches for r in b))
+        self.assertEqual(2, len(batches))
+
+
+class Cuts(unittest.TestCase):
+    """The outlines in polys/ (cuts.py) and the regions of regions.txt they make."""
+
+    def outlines(self):
+        import cuts
+        return {p.relative_to(maps.POLYS).as_posix()[:-5]: cuts.read_poly(p.read_text(encoding="utf-8"))
+                for p in sorted(maps.POLYS.rglob("*.poly"))}
+
+    def test_every_outline_is_a_listed_region_cut_out_of_a_listed_one(self):
+        regions = set(maps.read_regions(maps.HERE / "regions.txt"))
+        outlines = self.outlines()
+        self.assertIn("central-america/cayman-islands", outlines)
+        import cuts
+        self.assertEqual(set(cuts.CUTS), set(outlines))
+        for path in outlines:
+            self.assertIn(path, regions)
+            self.assertNotIn(maps.cut_from(path), regions)  # the whole extract isn't built itself
+
+    def test_outlines_one_box_each_round_their_islands(self):
+        for path, polys in self.outlines().items():
+            self.assertTrue(polys, path)
+            text = (maps.POLYS / f"{path}.poly").read_text(encoding="utf-8")
+            (s, w, n, e), = maps.poly_boxes(text)
+            self.assertLess(n - s, 3, path)
+            self.assertLess(e - w, 3, path)
+            self.assertTrue(-90 < w < e < -55 and 5 < s < n < 25, path)  # the Caribbean
+        polys = self.outlines()["central-america/cayman-islands"]
+        self.assertEqual(2, len(polys))  # Grand Cayman, and Little Cayman with Cayman Brac
+
+    @unittest.skipUnless(HAS_OSMIUM, "needs shapely")
+    def test_outlines_hold_their_places_and_not_each_other(self):
+        from shapely.geometry import Point, Polygon
+        from shapely.ops import unary_union
+        areas = {path: unary_union([Polygon(o, h) for o, h in polys]).buffer(0)
+                 for path, polys in self.outlines().items()}
+        places = {"cayman-islands": [(-81.24, 19.32), (-79.80, 19.72)], "turks-and-caicos-islands": [(-72.27, 21.77)],
+                  "saint-martin": [(-63.05, 18.07), (-63.07, 18.03)], "grenada": [(-61.45, 12.48)],
+                  "saint-vincent-and-the-grenadines": [(-61.43, 12.60)], "trinidad-and-tobago": [(-60.70, 11.23)],
+                  "bonaire": [(-68.26, 12.20)], "saba-and-sint-eustatius": [(-63.24, 17.63), (-62.98, 17.49)]}
+        for name, points in places.items():
+            for p in points:
+                self.assertEqual([f"central-america/{name}"], [k for k, g in areas.items() if g.contains(Point(p))])
+        for not_here in [(-61.53, 16.24), (-61.02, 14.64), (-64.93, 18.34), (-63.9, 11.0)]:  # Guadeloupe, Martinique, USVI, Margarita
+            self.assertEqual([], [k for k, g in areas.items() if g.contains(Point(not_here))])
+        keys = list(areas)
+        for i, a in enumerate(keys):
+            for b in keys[i + 1:]:
+                self.assertLess(areas[a].intersection(areas[b]).area, 1e-6, (a, b))  # slivers where islands are 2 km apart
+
+    def test_poly_files_read_back(self):
+        import cuts
+        text = "x\n1\n   1 2\n   3 4\n   5 6\nEND\n!2\n   1.5 2.5\n   2 3\n   2.5 2.5\nEND\n3\n   7 8\n   9 9\n   8 7\nEND\nEND\n"
+        polys = cuts.read_poly(text)
+        self.assertEqual(2, len(polys))
+        self.assertEqual([(1.0, 2.0), (3.0, 4.0), (5.0, 6.0)], polys[0][0])
+        self.assertEqual(1, len(polys[0][1]))
+        self.assertEqual([], polys[1][1])
+
 
 class Catalog(unittest.TestCase):
     def setUp(self):

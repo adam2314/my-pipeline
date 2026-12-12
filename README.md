@@ -39,7 +39,9 @@ maps can use them; the extra data shows with a style that draws it.
 [maps.py](maps.py), for each region in [regions.txt](regions.txt):
 
 1. Downloads the region's OpenStreetMap extract (`.osm.pbf`, checksum checked) and outline
-   (`.poly`) from [Geofabrik](https://download.geofabrik.de).
+   (`.poly`) from [Geofabrik](https://download.geofabrik.de). A region with an outline of its own
+   in [polys/](polys) is cut out of the extract one level up instead, with
+   [osmium](https://osmcode.org/osmium-tool/): the Caribbean islands out of Central America (below).
 2. Makes the trail lines from the route relations and the country border lines from the border
    relations (pyosmium), and the land and sea for the map's
    area from the [land polygons](https://osmdata.openstreetmap.de/data/land-polygons.html)
@@ -54,7 +56,17 @@ Regions that cross the antimeridian become two maps (`…-1`, `…-2`), as on ma
 
 The regions are mapsforge's list (from
 [mapsforge-creator](https://github.com/mapsforge/mapsforge-creator/tree/master/regions)), plus
-Poland's provinces and England's counties, which mapsforge offers only whole.
+Poland's provinces and England's counties, which mapsforge offers only whole, Bermuda and the
+Falklands, and the Caribbean islands that Geofabrik has no extract of: they're only in its whole
+Central America (800 MB), so neither mapsforge.org nor Geofabrik's countries had a map of them.
+They're cut out of it, all in one job that downloads it once: the Cayman Islands, Turks and
+Caicos, the British Virgin Islands, Anguilla, Saint Martin, Saint Barthélemy, Saba and Sint
+Eustatius, Saint Kitts and Nevis, Antigua and Barbuda, Montserrat, Dominica, Saint Lucia, Saint
+Vincent and the Grenadines, Grenada, Barbados, Trinidad and Tobago, Aruba, Curaçao and Bonaire.
+Their outlines ([polys/central-america/](polys/central-america)) are each place's land, from
+[Natural Earth](https://www.naturalearthdata.com)'s countries, with about 20 km of sea round it,
+split halfway between close neighbours and kept off the regions next to them; [cuts.py](cuts.py)
+makes them (run it again only to change the list).
 
 ## Releases
 
