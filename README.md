@@ -76,13 +76,16 @@ GitHub's free machines (4 CPUs, 16 GB of memory, up to 6 hours a job, 20 jobs at
 - **plan**: the size of each region's extract (Geofabrik), and the regions shared out over jobs of
   about 800 MB of OpenStreetMap data each.
 - **build** (one job per batch): builds its regions and uploads each map to that month's release,
-  **`maps-YYYY-MM`** (GitHub allows files up to 2 GiB each). A region that fails doesn't stop the
-  others.
+  **`maps-YYYY-MM`** (GitHub allows files up to 2 GiB each), with a record of it
+  (`<region>.json`: file, size, checksum, date, area). A region that fails doesn't stop the
+  others. A region that wouldn't finish within the job's 325 minutes, by the job's pace so far,
+  isn't started, so the job ends before GitHub stops it at 350 and reports what it built.
 - **catalog**: writes **`catalog.json`** to the **`maps-latest`** release
   (`https://github.com/adam2314/my-pipeline/releases/download/maps-latest/catalog.json`) and to the
   **`catalog`** branch (`https://raw.githubusercontent.com/adam2314/my-pipeline/catalog/catalog.json`,
-  which browsers may read from other sites, unlike release downloads: the web app). A region
-  whose build failed keeps last month's map. Then it deletes map releases that neither this catalog
+  which browsers may read from other sites, unlike release downloads: the web app). A map whose
+  job died after uploading it is still listed, from its record in the release (when its file
+  there is the size the record says). A region whose build failed keeps last month's map. Then it deletes map releases that neither this catalog
   nor the previous one points to, so downloads in progress can finish.
 
 Run it by hand from the Actions tab (**Maps → Run workflow**): **Regions to build** takes paths

@@ -177,8 +177,16 @@ class Plan(unittest.TestCase):
         # With room for others in the job: its own extracts first, the cuts after.
         sizes = {"central-america/cayman-islands": 760 * mb, "central-america/aruba": 760 * mb,
                  "europe/united-kingdom/bermuda": 2 * mb, "europe/united-kingdom/falklands": 5 * mb}
-        self.assertEqual([["europe/united-kingdom/bermuda", "europe/united-kingdom/falklands",
+        self.assertEqual([["europe/united-kingdom/falklands", "europe/united-kingdom/bermuda",
                            "central-america/aruba", "central-america/cayman-islands"]], maps.jobs(sizes, 800 * mb))
+
+    def test_regions_that_wouldnt_finish_arent_started(self):
+        mb = maps.MB
+        self.assertEqual(0, maps.time_needed(800 * mb, 600, 7 * mb))  # small ones done: no pace to go by
+        # 2 hours on 400 MB: 300 MB more needs 1.5 h, with room to spare more.
+        need = maps.time_needed(300 * mb, 7200, 400 * mb)
+        self.assertGreater(need, 5400)
+        self.assertLess(need, 3 * 3600)
 
     def test_a_few_cuts_a_pass(self):
         self.assertGreaterEqual(maps.cuts_at_once(), 1)
@@ -291,6 +299,29 @@ class Catalog(unittest.TestCase):
         by = {m["path"]: m for m in c2["maps"]}
         self.assertIn("maps-2026-11/", by["europe/liechtenstein"]["url"])
         self.assertIn("maps-2026-12/", by["europe/malta"]["url"])
+
+    def test_maps_of_a_job_that_died_from_their_records_in_the_release(self):
+        # The job built Liechtenstein and Malta, uploaded them with their records, and was
+        # stopped: no results. Malta's file was being replaced when it stopped.
+        rel = self.built("release", "europe/liechtenstein", tag="maps-2026-12")
+        self.built("release", "europe/malta", tag="maps-2026-12")
+        assets = self.dir / "assets.json"
+        assets.write_text(json.dumps({"assets": [{"name": "europe__liechtenstein.map", "size": 123},
+                                                 {"name": "europe__malta.map", "size": 99}]}))
+        a = argparse.Namespace(plan=str(self.plan), results=str(self.dir / "none"), previous=None, repo="o/r",
+                               prune=False, out=str(self.dir / "c.json"), regions=str(self.regions),
+                               release_results=str(rel), assets=str(assets))
+        maps.cmd_catalog(a)
+        by = {m["path"]: m for m in json.loads((self.dir / "c.json").read_text())["maps"]}
+        self.assertIn("maps-2026-12/europe__liechtenstein.map", by["europe/liechtenstein"]["url"])
+        self.assertEqual("unavailable", by["europe/malta"]["status"])
+        # This run's own result wins over the release's record.
+        r = self.built("r", "europe/malta", error="disk full")
+        self.built("r", "europe/liechtenstein", tag="maps-2026-12b")
+        a.results = str(r)
+        maps.cmd_catalog(a)
+        by = {m["path"]: m for m in json.loads((self.dir / "c.json").read_text())["maps"]}
+        self.assertIn("maps-2026-12b/", by["europe/liechtenstein"]["url"])
 
     def test_regions_dropped_from_the_list_leave_the_catalog(self):
         r1 = self.built("r1", "europe/liechtenstein", tag="maps-2026-11")

@@ -682,15 +682,48 @@ def upload(tag: str, files: list[Path]):
             time.sleep(30 * (attempt + 1))
 
 
+def time_needed(size: int, spent: float, built: int) -> float:
+    """
+    Seconds a region of [size] bytes of OSM data should take, from this job's pace so far ([spent]
+    seconds on [built] bytes), with room to spare. Until 200 MB are built, none: small regions take
+    mostly their fixed minutes, which says nothing of a big one's pace (a job's regions come biggest
+    first anyway, its cuts last).
+    """
+    if built < 200 * MB:
+        return 0.0
+    return 1.5 * spent * size / built + 300
+
+
 def cmd_build(a):
+    """
+    Builds a batch of the plan: each region's maps go to the release with a record of them
+    (<region>.json, which the catalog reads even when the job dies later), and to [a.results].
+    A region that wouldn't finish within [a.minutes] of the job isn't started: the job ends in time
+    and says what it built (a job the runner stops at its time limit reports nothing).
+    """
+    t0 = time.time()
     plan = json.loads(Path(a.plan).read_text())
     regions = plan["batches"][a.batch]
+    sizes = plan.get("sizes", {})
     a.job = regions
     results_dir = Path(a.results)
     results_dir.mkdir(parents=True, exist_ok=True)
+    spent, built = 0.0, 0
     for path in regions:
         log(f"== {path}")
         record: dict = {"region": path}
+        name = path.replace("/", "__") + ".json"
+        left = a.minutes * 60 - (time.time() - t0)
+        parent = cut_from(path)
+        cut = a.__dict__.get("cuts", {}).get(parent) if parent else None
+        size = cut[0][path].stat().st_size if isinstance(cut, tuple) and cut[0].get(path, Path()).is_file() else sizes.get(path) or 0
+        need = time_needed(size, spent, built)
+        if need > left:
+            log(f"  not started: {left / 60:.0f} min left of the job, about {need / 60:.0f} needed")
+            record["error"] = f"not started: no time left in its job ({left / 60:.0f} min, about {need / 60:.0f} needed)"
+            (results_dir / name).write_text(json.dumps(record, indent=1))
+            continue
+        t = time.time()
         try:
             maps = build_region(path, a)
             files = [Path(a.out) / m["file"] for m in maps]
@@ -701,10 +734,18 @@ def cmd_build(a):
                 for f in files:
                     f.unlink()
             record["maps"] = maps
+            spent += time.time() - t
+            built += sum(m["osmBytes"] for m in maps[:1])
         except Exception as e:  # noqa: BLE001 - one region failing doesn't stop the others
             log(f"  FAILED: {e}")
             record["error"] = str(e)[:500]
-        (results_dir / (path.replace("/", "__") + ".json")).write_text(json.dumps(record, indent=1))
+        (results_dir / name).write_text(json.dumps(record, indent=1))
+        if a.release and "maps" in record:
+            # Next to its maps in the release: the catalog finds them there if this job dies.
+            try:
+                upload(a.release, [results_dir / name])
+            except Exception as e:  # noqa: BLE001
+                log(f"  record not uploaded: {e}")
         shutil.rmtree(Path(a.out) / "tmp", ignore_errors=True)
     shutil.rmtree(Path(a.work) / "cuts", ignore_errors=True)
 
@@ -780,8 +821,9 @@ def jobs(sizes: dict[str, int], job_bytes: int) -> list[list[str]]:
         u = f"cut:{parent}" if parent else r
         units[u] = sizes[r]
         members.setdefault(u, []).append(r)
-    # A job's own extracts first: a cut that goes wrong doesn't take them with it.
-    return [sorted((r for u in b for r in members[u]), key=lambda r: (cut_from(r) is not None, r))
+    # A job's own extracts first, biggest first as packed: a cut that goes wrong doesn't take them
+    # with it.
+    return [sorted((r for u in b for r in members[u]), key=lambda r: cut_from(r) is not None)
             for b in pack(units, job_bytes)]
 
 
@@ -854,6 +896,23 @@ def cmd_catalog(a):
     for f in Path(a.results).rglob("*.json"):
         rec = json.loads(f.read_text())
         results[rec["region"]] = rec
+    # The records in the month's release, next to the maps (a job that died reported nothing):
+    # for the regions without a map from this run, when their files are in the release as built.
+    if getattr(a, "release_results", None) and Path(a.release_results).is_dir():
+        assets = None
+        if getattr(a, "assets", None) and Path(a.assets).exists():
+            assets = {x["name"]: x["size"] for x in json.loads(Path(a.assets).read_text()).get("assets", [])}
+        for f in sorted(Path(a.release_results).glob("*.json")):
+            try:
+                rec = json.loads(f.read_text())
+            except ValueError:
+                continue
+            r = rec.get("region") if isinstance(rec, dict) else None
+            if not r or "maps" not in rec or "maps" in results.get(r, {}):
+                continue
+            if assets is not None and any(assets.get(m.get("file")) != m.get("size") for m in rec["maps"]):
+                continue
+            results[r] = rec
     failed = []
     for r in plan["regions"]:
         if r not in by_region:
@@ -951,6 +1010,8 @@ def main():
     s.add_argument("--batch", type=int, required=True)
     s.add_argument("--results", required=True)
     s.add_argument("--release", help="GitHub release tag to upload to (then the local files are deleted)")
+    s.add_argument("--minutes", type=float, default=325,
+                   help="the job's time: regions that wouldn't finish within it aren't started (the workflow stops jobs at 350)")
     s.set_defaults(func=cmd_build)
 
     s = sub.add_parser("region")
@@ -964,6 +1025,8 @@ def main():
     s.add_argument("--results", required=True)
     s.add_argument("--previous")
     s.add_argument("--repo", help="owner/name (default: $GITHUB_REPOSITORY)")
+    s.add_argument("--release-results", help="the build records from the month's release (<region>.json next to its maps)")
+    s.add_argument("--assets", help="the release's files (gh release view --json assets): a record counts only if its maps are there as built")
     s.add_argument("--prune", action="store_true", help="delete map releases no catalog points to")
     s.add_argument("--out", required=True)
     s.set_defaults(func=cmd_catalog)
