@@ -137,6 +137,16 @@ def cut_from(path: str) -> str | None:
     return None
 
 
+def fits(path: str, size: int, max_bytes: int) -> bool:
+    """
+    Whether the free build machines take [path], [size] bytes of OSM data: up to [max_bytes]. A
+    region cut out of a bigger extract is a small place whatever the extract's size ([size] is the
+    extract's): only the cut is built, the extract is just downloaded and cut (South America's
+    4 GB, for South Georgia and the South Sandwich Islands).
+    """
+    return cut_from(path) is not None or size <= max_bytes
+
+
 def file_name(area_path: str) -> str:
     """The app's flat file name (its MapNames.localFileName): europe/germany/bayern -> europe__germany__bayern.map"""
     return "__".join(p for p in area_path.split("/") if p) + ".map"
@@ -843,8 +853,8 @@ def cmd_plan(a):
             heads[src] = head_size(GEOFABRIK + src + "-latest.osm.pbf")
             time.sleep(0.2)
         sizes[r] = heads[src]
-    build = [r for r in regions if sizes[r] is not None and sizes[r] <= a.max_mb * MB]
-    too_big = [r for r in regions if sizes[r] is not None and sizes[r] > a.max_mb * MB]
+    build = [r for r in regions if sizes[r] is not None and fits(r, sizes[r], a.max_mb * MB)]
+    too_big = [r for r in regions if sizes[r] is not None and not fits(r, sizes[r], a.max_mb * MB)]
     missing = [r for r in regions if sizes[r] is None]
     batches = jobs({r: sizes[r] for r in build}, a.job_mb * MB)
     loads = [sum({cut_from(r) or r: sizes[r] for r in b}.values()) for b in batches]  # an extract once a job

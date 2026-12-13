@@ -41,7 +41,9 @@ maps can use them; the extra data shows with a style that draws it.
 1. Downloads the region's OpenStreetMap extract (`.osm.pbf`, checksum checked) and outline
    (`.poly`) from [Geofabrik](https://download.geofabrik.de). A region with an outline of its own
    in [polys/](polys) is cut out of the extract one level up instead, with
-   [osmium](https://osmcode.org/osmium-tool/): the Caribbean islands out of Central America (below).
+   [osmium](https://osmcode.org/osmium-tool/): the Caribbean islands out of Central America, South
+   Georgia and the South Sandwich Islands out of South America, the Kerguelen Islands and the
+   Amsterdam and Saint Paul Islands out of Australia and Oceania (below).
 2. Makes the trail lines from the route relations and the country border lines from the border
    relations (pyosmium), and the land and sea for the map's
    area from the [land polygons](https://osmdata.openstreetmap.de/data/land-polygons.html)
@@ -63,7 +65,12 @@ They're cut out of it, all in one job that downloads it once: the Cayman Islands
 Caicos, the British Virgin Islands, Anguilla, Saint Martin, Saint Barthélemy, Saba and Sint
 Eustatius, Saint Kitts and Nevis, Antigua and Barbuda, Montserrat, Dominica, Saint Lucia, Saint
 Vincent and the Grenadines, Grenada, Barbados, Trinidad and Tobago, Aruba, Curaçao and Bonaire.
-Their outlines ([polys/central-america/](polys/central-america)) are each place's land, from
+South Georgia and the South Sandwich Islands are cut out of the whole of South America the same
+way; that extract is 4 GB, over the limit for a map, but only the islands' few MB are built, so a
+cut isn't held to it (the job downloads and cuts the extract, alone). So are the Kerguelen
+Islands and the Amsterdam and Saint Paul Islands, out of the whole of Australia and Oceania
+(1.6 GB), in one job.
+Their outlines ([polys/](polys)) are each place's land, from
 [Natural Earth](https://www.naturalearthdata.com)'s countries, with about 20 km of sea round it,
 split halfway between close neighbours and kept off the regions next to them; [cuts.py](cuts.py)
 makes them (run it again only to change the list).

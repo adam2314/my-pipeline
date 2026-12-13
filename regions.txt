@@ -5,8 +5,9 @@
 # as needing funding (maps.py plan --max-mb).
 # Added to mapsforge's list: Poland's and England's regions, whose whole files are too big to
 # build for free (mapsforge offers them only whole); Bermuda and the Falklands; and the Caribbean
-# islands Geofabrik has no extract of (only the whole of Central America), cut out of it by their
-# outlines in polys/ (cuts.py).
+# islands, South Georgia and the South Sandwich Islands, the Kerguelen Islands, and the
+# Amsterdam and Saint Paul Islands, which Geofabrik has no extract of (only the whole of Central America, South America, Australia and
+# Oceania), cut out of those by their outlines in polys/ (cuts.py).
 africa/algeria
 africa/angola
 africa/benin
@@ -155,10 +156,12 @@ asia/uzbekistan
 asia/vietnam
 asia/yemen
 australia-oceania/american-oceania
+australia-oceania/amsterdam-and-saint-paul-islands
 australia-oceania/australia
 australia-oceania/cook-islands
 australia-oceania/fiji
 australia-oceania/ile-de-clipperton
+australia-oceania/kerguelen-islands
 australia-oceania/kiribati
 australia-oceania/marshall-islands
 australia-oceania/micronesia
@@ -500,6 +503,7 @@ south-america/ecuador
 south-america/guyana
 south-america/paraguay
 south-america/peru
+south-america/south-georgia-and-the-south-sandwich-islands
 south-america/suriname
 south-america/uruguay
 south-america/venezuela

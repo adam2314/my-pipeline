@@ -163,8 +163,18 @@ class Plan(unittest.TestCase):
 
     def test_regions_cut_out_of_their_parent(self):
         self.assertEqual("central-america", maps.cut_from("central-america/cayman-islands"))
+        self.assertEqual("south-america", maps.cut_from("south-america/south-georgia-and-the-south-sandwich-islands"))
         self.assertIsNone(maps.cut_from("central-america/jamaica"))
         self.assertIsNone(maps.cut_from("europe/united-kingdom/bermuda"))
+
+    def test_a_cut_is_built_whatever_its_extracts_size(self):
+        mb = maps.MB
+        self.assertTrue(maps.fits("south-america/south-georgia-and-the-south-sandwich-islands", 4200 * mb, 1500 * mb))
+        self.assertTrue(maps.fits("south-america/chile", 1500 * mb, 1500 * mb))
+        self.assertFalse(maps.fits("south-america/argentina", 1600 * mb, 1500 * mb))
+        # Its extract bigger than a job: a job of its own.
+        sizes = {"south-america/south-georgia-and-the-south-sandwich-islands": 4200 * mb, "europe/malta": 10 * mb}
+        self.assertIn(["south-america/south-georgia-and-the-south-sandwich-islands"], maps.jobs(sizes, 800 * mb))
 
     def test_cut_out_of_one_extract_in_one_job(self):
         mb = maps.MB
@@ -215,9 +225,14 @@ class Cuts(unittest.TestCase):
             self.assertTrue(polys, path)
             text = (maps.POLYS / f"{path}.poly").read_text(encoding="utf-8")
             (s, w, n, e), = maps.poly_boxes(text)
-            self.assertLess(n - s, 3, path)
-            self.assertLess(e - w, 3, path)
-            self.assertTrue(-90 < w < e < -55 and 5 < s < n < 25, path)  # the Caribbean
+            if path.startswith("central-america/"):
+                self.assertLess(n - s, 3, path)
+                self.assertLess(e - w, 3, path)
+                self.assertTrue(-90 < w < e < -55 and 5 < s < n < 25, path)  # the Caribbean
+            elif path.startswith("south-america/"):  # the South Atlantic, Shag Rocks to Southern Thule
+                self.assertTrue(-43 < w < e < -25 and -61 < s < n < -53, path)
+            else:  # the southern Indian Ocean, Kerguelen to Amsterdam
+                self.assertTrue(67 < w < e < 79 and -51 < s < n < -37, path)
         polys = self.outlines()["central-america/cayman-islands"]
         self.assertEqual(2, len(polys))  # Grand Cayman, and Little Cayman with Cayman Brac
 
@@ -231,9 +246,16 @@ class Cuts(unittest.TestCase):
                   "saint-martin": [(-63.05, 18.07), (-63.07, 18.03)], "grenada": [(-61.45, 12.48)],
                   "saint-vincent-and-the-grenadines": [(-61.43, 12.60)], "trinidad-and-tobago": [(-60.70, 11.23)],
                   "bonaire": [(-68.26, 12.20)], "saba-and-sint-eustatius": [(-63.24, 17.63), (-62.98, 17.49)]}
-        for name, points in places.items():
+        places = {f"central-america/{k}": v for k, v in places.items()}
+        # Grytviken, Shag Rocks, Clerke Rocks, Zavodovski, Saunders, Southern Thule
+        places["south-america/south-georgia-and-the-south-sandwich-islands"] = [
+            (-36.51, -54.28), (-42.03, -53.55), (-34.68, -55.02), (-27.57, -56.30), (-26.47, -57.80), (-27.30, -59.45)]
+        # Port-aux-Français, the Nuageuses Islands, the Boynes Islands
+        places["australia-oceania/kerguelen-islands"] = [(70.22, -49.35), (68.65, -48.64), (68.87, -50.02)]
+        places["australia-oceania/amsterdam-and-saint-paul-islands"] = [(77.55, -37.83), (77.52, -38.72)]
+        for path, points in places.items():
             for p in points:
-                self.assertEqual([f"central-america/{name}"], [k for k, g in areas.items() if g.contains(Point(p))])
+                self.assertEqual([path], [k for k, g in areas.items() if g.contains(Point(p))], p)
         for not_here in [(-61.53, 16.24), (-61.02, 14.64), (-64.93, 18.34), (-63.9, 11.0)]:  # Guadeloupe, Martinique, USVI, Margarita
             self.assertEqual([], [k for k, g in areas.items() if g.contains(Point(not_here))])
         keys = list(areas)

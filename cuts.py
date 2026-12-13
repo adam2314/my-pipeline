@@ -5,7 +5,9 @@ has no extract of their own: polys/<path>.poly. maps.py builds a region that has
 from the extract one level up (central-america/cayman-islands from central-america), cut with
 osmium. Today: the Caribbean islands that are only in Geofabrik's whole Central America (the
 Cayman Islands, Turks and Caicos, the Lesser Antilles but Guadeloupe and Martinique, Aruba,
-Curacao and Bonaire, Trinidad and Tobago, the British Virgin Islands).
+Curacao and Bonaire, Trinidad and Tobago, the British Virgin Islands), South Georgia and the
+South Sandwich Islands, only in its whole South America, and the Kerguelen Islands and the
+Amsterdam and Saint Paul Islands, only in its whole Australia and Oceania.
 
     python cuts.py ne_10m_admin_0_countries.shp index-v1.json
 
@@ -26,8 +28,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 POLYS = HERE / "polys"
 
-# Region path -> its land: Natural Earth countries (ADM0_A3), or (country, (west, south, east, north))
-# for the parts of one in that box (the Netherlands' islands).
+# Region path -> its land (new ones last: each outline is kept off those before it, so the order
+# makes them): Natural Earth countries (ADM0_A3), (country, (west, south, east, north))
+# for the parts of one in that box (the Netherlands' islands), or a box (west, south, east, north)
+# for rocks Natural Earth hasn't got.
 CUTS: dict[str, list] = {
     "central-america/anguilla": ["AIA"],
     "central-america/antigua-and-barbuda": ["ATG"],
@@ -48,6 +52,16 @@ CUTS: dict[str, list] = {
     "central-america/saint-vincent-and-the-grenadines": ["VCT"],
     "central-america/trinidad-and-tobago": ["TTO"],
     "central-america/turks-and-caicos-islands": ["TCA"],
+    "south-america/south-georgia-and-the-south-sandwich-islands": [
+        "SGS",
+        (-42.1, -53.7, -41.75, -53.5),  # Shag Rocks and Black Rock, 250 km west of South Georgia
+        (-34.75, -55.05, -34.6, -54.98),  # Clerke Rocks, off its east end
+    ],
+    "australia-oceania/kerguelen-islands": [
+        ("ATF", (68.0, -50.3, 71.0, -48.3)),  # the French Southern Lands' part round Kerguelen
+        (68.8, -50.1, 68.95, -49.95),  # the Boynes Islands, off its south end
+    ],
+    "australia-oceania/amsterdam-and-saint-paul-islands": [("ATF", (77.0, -39.2, 78.0, -37.4))],
 }
 
 SEA = 0.2  # degrees of sea around the land, about 20 km
@@ -112,6 +126,9 @@ def main(countries: str, index: str):
     def land_of(spec) -> object:
         parts = []
         for s in spec:
+            if isinstance(s, tuple) and len(s) == 4:
+                parts.append(box(*s))
+                continue
             code, within = (s, None) if isinstance(s, str) else s
             g = ne[code]
             parts.append(g if within is None else g.intersection(box(*within)))
@@ -134,7 +151,7 @@ def main(countries: str, index: str):
             seen.setdefault((round(float(c[0]), 7), round(float(c[1]), 7)), path)
     points = list(seen)
     owners = [seen[p] for p in points]
-    every = box(-100, 0, -40, 40)
+    every = box(*unary_union(list(lands.values())).buffer(SEA + 1).bounds)  # past every place's sea
     cells = shapely.voronoi_polygons(MultiPoint(points), extend_to=every, ordered=True)
     by_owner: dict[str, list] = {}
     for owner, cell in zip(owners, cells.geoms):
