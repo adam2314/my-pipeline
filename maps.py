@@ -2,7 +2,8 @@
 """
 MapAround's offline maps (github.com/adam2314/my-pipeline): OpenStreetMap extracts from
 Geofabrik, written as mapsforge .map files with the data the MapAround app's styles draw that the
-mapsforge.org maps leave out: marked hiking trails (from the route relations), cliffs, aretes and
+mapsforge.org maps leave out: marked hiking trails and public transport lines and stops (from the
+route relations, the lines' details in a .transit.json next to the map), cliffs, aretes and
 ridges, path and track grades, surfaces, 4x4-only tracks, fords, huts and more (see
 tag-mapping.xml). Run monthly on GitHub Actions (.github/workflows/maps.yml); the maps go to
 GitHub releases, listed in catalog.json for the app. See README.md.
@@ -47,7 +48,8 @@ USER_AGENT = "MapAround-maps/1 (OpenStreetMap map builder)"
 # The app recognises these maps by this in the map file's comment (MapAroundMaps.MARKER in
 # github.com/adam2314/maparound, shared/.../data/OfflineData.kt): keep the two the same.
 MARKER = "MapAround maps"
-COMMENT = f"Map data (c) OpenStreetMap contributors, ODbL. {MARKER} 1: marked trails, cliffs, path and track grades."
+# The number after the marker: what a map has (the app reads it). 2: the public transport lines and stops.
+COMMENT = f"Map data (c) OpenStreetMap contributors, ODbL. {MARKER} 2: marked trails, public transport, cliffs, path and track grades."
 LANGUAGES = "en,nl,fr,de,it,es"  # as the mapsforge.org maps
 
 # Objects MapAround adds (land and sea, trail lines) get ids far above OpenStreetMap's.
@@ -397,6 +399,288 @@ def border_ways(pbf: Path) -> list[tuple[list[int], dict[str, str]]]:
     return out
 
 
+# ---- public transport ----------------------------------------------------------------------------
+# The lines of OpenStreetMap's route relations (trains, metros, light rail, trams, ferries, buses)
+# for the app's Public transport data layer (github.com/adam2314/maparound,
+# docs/PUBLIC_TRANSPORT_PLAN.md). As with the marked trails, the ways the lines run along get
+# copies tagged with them: one per colour of the rail-like lines (at most 4, drawn side by side by
+# pt_offset), one with all the buses' numbers (a main street has dozens). Stops become points
+# with the lines that stop there. The lines' details (name, from and to, operator) go in a side
+# file next to the map (<map name>.transit.json); copies and stops give their lines' places in it
+# (pt_ids, base 36). The copies and stops have only pt* keys, which no style draws: an app without
+# the layer shows nothing new.
+
+PT_MODES = {
+    "train": "train", "subway": "subway", "light_rail": "light_rail", "monorail": "light_rail",
+    "tram": "tram", "ferry": "ferry", "bus": "bus", "trolleybus": "bus", "share_taxi": "bus",
+}
+PT_ORDER = ["train", "subway", "light_rail", "tram", "ferry", "bus"]  # the most important first
+PT_COPIES = 4  # copies of a way for rail-like lines: the colours past the 4th share the 4th
+PT_BUS_REFS = 12  # numbers on a bus copy; the rest are "+n"
+CSS_COLOURS = {
+    "black": "#000000", "white": "#ffffff", "red": "#ff0000", "green": "#008000", "blue": "#0000ff",
+    "yellow": "#ffff00", "orange": "#ffa500", "purple": "#800080", "brown": "#a52a2a", "grey": "#808080",
+    "gray": "#808080", "pink": "#ffc0cb", "cyan": "#00ffff", "aqua": "#00ffff", "magenta": "#ff00ff",
+    "fuchsia": "#ff00ff", "lime": "#00ff00", "navy": "#000080", "maroon": "#800000", "olive": "#808000",
+    "teal": "#008080", "silver": "#c0c0c0", "gold": "#ffd700", "violet": "#ee82ee", "indigo": "#4b0082",
+    "darkblue": "#00008b", "darkgreen": "#006400", "darkred": "#8b0000", "darkorange": "#ff8c00",
+    "lightblue": "#add8e6", "lightgreen": "#90ee90", "skyblue": "#87ceeb", "turquoise": "#40e0d0",
+    "crimson": "#dc143c",
+}
+
+
+def pt_colour(colour: str | None) -> str | None:
+    """A line's colour as #rrggbb (from a hex colour or a CSS name), or None."""
+    if not colour:
+        return None
+    c = colour.strip().lower()
+    if c in CSS_COLOURS:
+        return CSS_COLOURS[c]
+    h = c.removeprefix("#")
+    if len(h) == 3:
+        h = "".join(ch * 2 for ch in h)
+    if len(h) == 6 and all(ch in "0123456789abcdef" for ch in h):
+        return "#" + h
+    return None
+
+
+def ref_key(ref: str):
+    """Line numbers in their order: 1, 2, 10, 10a, then lettered ones (S1, S2, S10), then the unnumbered."""
+    if not ref:
+        return (3, "", 0, "")
+    i = 0
+    while i < len(ref) and not ref[i].isdigit():
+        i += 1
+    j = i
+    while j < len(ref) and ref[j].isdigit():
+        j += 1
+    if i == j:
+        return (2, ref, 0, "")
+    return (0 if i == 0 else 1, ref[:i], int(ref[i:j]), ref[j:])
+
+
+def b36(i: int) -> str:
+    """A line's place in the side file, as copies and stops name it."""
+    s = ""
+    while True:
+        i, r = divmod(i, 36)
+        s = "0123456789abcdefghijklmnopqrstuvwxyz"[r] + s
+        if i == 0:
+            return s
+
+
+def pt_refs(refs, limit: int | None = None) -> str:
+    """Line numbers, each once, in order, joined by ";"; past [limit] the rest as "+n"."""
+    out = sorted({r for r in refs if r}, key=ref_key)
+    if limit is not None and len(out) > limit:
+        out = out[:limit] + [f"+{len(out) - limit}"]
+    return ";".join(out)
+
+
+def transit_lines(on_way: list[tuple[str, str, str, str | None]]) -> list[dict[str, str]]:
+    """
+    Tag sets for a way that the lines [on_way] run along (each: its id, mode, number and colour):
+    one per colour of the rail-like ones, side by side, and one for all the buses.
+    """
+    out: list[dict[str, str]] = []
+    rail = sorted((x for x in on_way if x[1] != "bus"), key=lambda x: (PT_ORDER.index(x[1]), ref_key(x[2])))
+    groups: list[list[tuple[str, str, str, str | None]]] = []
+    by_colour: dict[str, int] = {}
+    for x in rail:
+        key = x[3] or "default:" + x[1]
+        k = by_colour.get(key)
+        if k is None:
+            k = by_colour[key] = min(len(groups), PT_COPIES - 1)
+            if k == len(groups):
+                groups.append([])
+        groups[k].append(x)
+    offsets = OFFSETS[len(groups) - 1] if groups else []
+    for k, g in enumerate(groups):
+        tags = {"pt": g[0][1], "pt_offset": offsets[k]}
+        if g[0][3]:
+            tags["pt_colour"] = g[0][3]
+        refs = pt_refs(x[2] for x in g)
+        if refs:
+            tags["pt_ref"] = refs
+        tags["pt_ids"] = ";".join(dict.fromkeys(x[0] for x in g))
+        out.append(tags)
+    buses = [x for x in on_way if x[1] == "bus"]
+    if buses:
+        tags = {"pt": "bus"}
+        colours = {x[3] for x in buses}
+        if len(colours) == 1 and None not in colours:
+            tags["pt_colour"] = colours.pop()
+        refs = pt_refs((x[2] for x in buses), PT_BUS_REFS)
+        if refs:
+            tags["pt_ref"] = refs
+        tags["pt_ids"] = ";".join(dict.fromkeys(x[0] for x in sorted(buses, key=lambda x: ref_key(x[2]))))
+        out.append(tags)
+    return out
+
+
+class Transit:
+    """An extract's public transport: the copies of the lines' ways, the stops and the lines' details."""
+
+    def __init__(self):
+        self.ways: list[tuple[list[int], dict[str, str]]] = []
+        self.stops: list[tuple[float, float, dict[str, str]]] = []  # lat, lon, tags
+        self.lines: list[dict] = []  # the side file's, in order: a line's place is its id
+
+    def side_file(self) -> dict:
+        return {"version": 1, "lines": self.lines}
+
+
+def transit_data(pbf: Path) -> Transit:
+    """The public transport of an extract, from its route relations (grouped into lines by their route_master, else by number and network)."""
+    import osmium
+
+    masters: dict[int, tuple[int, dict[str, str]]] = {}  # route relation -> its route_master and tags
+    routes: list[tuple[int, dict[str, str], list[int], list[int]]] = []  # id, tags, ways, stops
+    rels = osmium.FileProcessor(str(pbf), osmium.osm.RELATION).with_filter(osmium.filter.KeyFilter("route", "route_master"))
+    for rel in rels:
+        t = {tag.k: tag.v for tag in rel.tags}
+        if t.get("type") == "route_master" and t.get("route_master") in PT_MODES:
+            for m in rel.members:
+                if m.type == "r":
+                    masters[m.ref] = (rel.id, t)
+        elif t.get("type") == "route" and t.get("route") in PT_MODES:
+            ways: list[int] = []
+            stops: list[int] = []
+            platforms: list[int] = []
+            for m in rel.members:
+                if m.type == "w" and not m.role.startswith("platform"):
+                    ways.append(m.ref)
+                elif m.type == "n" and m.role.startswith("platform"):
+                    platforms.append(m.ref)
+                elif m.type == "n" and m.role.startswith("stop"):
+                    stops.append(m.ref)
+            # A stop's pole beside the road and its place on it are two points: the poles when
+            # the route has them (people wait there), else the places.
+            if ways or stops or platforms:
+                routes.append((rel.id, t, ways, platforms or stops))
+    x = Transit()
+    if not routes:
+        return x
+
+    # The lines: a route_master's routes, else the routes with the same mode, number and network.
+    lines: list[dict] = []
+    index: dict[tuple, int] = {}
+    route_line: list[int] = []
+    for rid, t, _, _ in routes:
+        master = masters.get(rid)
+        mt = master[1] if master else {}
+        mode = PT_MODES[t["route"]]
+        ref = mt.get("ref") or t.get("ref") or ""
+        if master:
+            key: tuple = ("master", master[0])
+        elif ref or t.get("name"):
+            key = (mode, ref or t["name"], t.get("network") or t.get("operator") or "")
+        else:
+            key = ("route", rid)
+        i = index.get(key)
+        if i is None:
+            i = index[key] = len(lines)
+            lines.append({"mode": mode, "ref": ref, "name": mt.get("name") or t.get("name") or "",
+                          "colour": pt_colour(mt.get("colour")) or pt_colour(t.get("colour")),
+                          "operator": mt.get("operator") or t.get("operator") or "",
+                          "network": mt.get("network") or t.get("network") or "", "routes": []})
+        line = lines[i]
+        if line["colour"] is None:
+            line["colour"] = pt_colour(t.get("colour"))
+        route = {"osm": rid, "name": t.get("name", ""), "from": t.get("from", ""), "to": t.get("to", "")}
+        line["routes"].append({k: v for k, v in route.items() if v})
+        route_line.append(i)
+    # In order (trains first, then by number): a line's place in that order is its id.
+    order = sorted(range(len(lines)), key=lambda i: (PT_ORDER.index(lines[i]["mode"]), ref_key(lines[i]["ref"]), lines[i]["name"]))
+    place = {old: new for new, old in enumerate(order)}
+
+    way_lines: dict[int, list[int]] = {}
+    stop_lines: dict[int, list[int]] = {}
+    for (_, _, ways, stops), i in zip(routes, route_line):
+        p = place[i]
+        for w in ways:
+            lst = way_lines.setdefault(w, [])
+            if p not in lst:
+                lst.append(p)
+        for n in stops:
+            lst = stop_lines.setdefault(n, [])
+            if p not in lst:
+                lst.append(p)
+    ordered = [lines[i] for i in order]
+
+    def line_key(p: int) -> tuple[str, str, str, str | None]:
+        ln = ordered[p]
+        return (b36(p), ln["mode"], ln["ref"], ln["colour"])
+
+    ends: dict[int, tuple[int, int]] = {}  # a line way's first and last points, for the lines' extent
+    if way_lines:
+        ways = osmium.FileProcessor(str(pbf), osmium.osm.WAY).with_filter(osmium.filter.IdFilter(way_lines.keys()))
+        for w in ways:
+            if len(w.nodes) < 2:
+                continue
+            nodes = [n.ref for n in w.nodes]
+            ends[w.id] = (nodes[0], nodes[-1])
+            for tags in transit_lines([line_key(p) for p in way_lines[w.id]]):
+                x.ways.append((nodes, tags))
+
+    boxes: dict[int, list[float]] = {}  # a line's extent (its ways' ends and its stops): south, west, north, east
+
+    def extend(p: int, lat: float, lon: float):
+        b = boxes.get(p)
+        if b is None:
+            boxes[p] = [lat, lon, lat, lon]
+        else:
+            b[0], b[1], b[2], b[3] = min(b[0], lat), min(b[1], lon), max(b[2], lat), max(b[3], lon)
+
+    end_nodes = {n for pair in ends.values() for n in pair}
+    located: dict[int, tuple[float, float]] = {}
+    if stop_lines or end_nodes:
+        nodes = osmium.FileProcessor(str(pbf), osmium.osm.NODE).with_filter(osmium.filter.IdFilter(set(stop_lines) | end_nodes))
+        for n in nodes:
+            if not n.location.valid():
+                continue
+            lat, lon = n.location.lat, n.location.lon
+            if n.id in end_nodes:
+                located[n.id] = (lat, lon)
+            if n.id not in stop_lines:
+                continue
+            on = sorted(stop_lines[n.id], key=lambda p: (PT_ORDER.index(ordered[p]["mode"]), ref_key(ordered[p]["ref"])))
+            tags = {"pt_stop": ordered[on[0]]["mode"]}
+            name = n.tags.get("name")
+            if name:
+                tags["pt_name"] = name
+            code = n.tags.get("ref")
+            if code:
+                tags["pt_code"] = code
+            refs = pt_refs(ordered[p]["ref"] for p in on)
+            if refs:
+                tags["pt_ref"] = refs
+            tags["pt_ids"] = ";".join(b36(p) for p in on)
+            x.stops.append((lat, lon, tags))
+            for p in on:
+                extend(p, lat, lon)
+    for way, pair in ends.items():
+        for n in pair:
+            loc = located.get(n)
+            if loc:
+                for p in way_lines[way]:
+                    extend(p, *loc)
+
+    for p, ln in enumerate(ordered):
+        entry = {"id": b36(p), **{k: v for k, v in ln.items() if v and k != "routes"}, "routes": ln["routes"]}
+        if p in boxes:
+            entry["bbox"] = [round(v, 5) for v in boxes[p]]
+        x.lines.append(entry)
+    return x
+
+
+def write_transit(transit: Transit, map_file: Path) -> Path:
+    """The lines' details next to [map_file] (europe__malta.map -> europe__malta.transit.json)."""
+    path = map_file.with_name(map_file.name.removesuffix(".map") + ".transit.json")
+    path.write_text(json.dumps(transit.side_file(), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    return path
+
+
 # ---- land and sea (as mapsforge-creator) ---------------------------------------------------------
 
 
@@ -428,6 +712,7 @@ class Extra:
 
     def __init__(self):
         self.nodes: list[tuple[int, float, float]] = []
+        self.node_tags: dict[int, dict[str, str]] = {}  # the points that are more than a ring's corner
         self.ways: list[tuple[int, list[int], dict[str, str]]] = []
         self.relations: list[tuple[int, list[tuple[str, int, str]], dict[str, str]]] = []
         self._next = {"n": NEW_ID, "w": NEW_ID, "r": NEW_ID}
@@ -459,6 +744,12 @@ class Extra:
         self.ways.append((i, nodes, tags))
         return i
 
+    def point(self, lat: float, lon: float, tags: dict[str, str]) -> int:
+        i = self._id("n")
+        self.nodes.append((i, round(lon, 7), round(lat, 7)))
+        self.node_tags[i] = tags
+        return i
+
     def area(self, polygon, tags: dict[str, str]):
         outer = self.ring(polygon.exterior.coords)
         if not outer:
@@ -480,7 +771,7 @@ class Extra:
         w = osmium.SimpleWriter(str(path))
         try:
             for i, x, y in self.nodes:
-                w.add_node(Node(id=i, location=Location(x, y), version=1))
+                w.add_node(Node(id=i, location=Location(x, y), tags=self.node_tags.get(i, {}), version=1))
             for i, nodes, tags in self.ways:
                 w.add_way(Way(id=i, nodes=nodes, tags=tags, version=1))
             for i, members, tags in self.relations:
@@ -489,21 +780,34 @@ class Extra:
             w.close()
 
 
-def extra_for(box, land_dir: Path, trails, borders=()) -> Extra:
-    """The sea over the whole box, the land on it (natural=sea / nosea, as mapsforge's maps), the trail lines and the country border lines."""
+def extra_for(box, land_dir: Path | None, trails, borders=(), transit: Transit | None = None) -> Extra:
+    """
+    The sea over the whole box, the land on it (natural=sea / nosea, as mapsforge's maps; none
+    without [land_dir]), the trail lines, the country border lines, and the public transport's
+    lines and the stops in the box.
+    """
     s, w, n, e = box
     x = Extra()
     sea = x.ring([(w, s), (w, n), (e, n), (e, s)])
     x.way(sea, {"area": "yes", "layer": "-5", "natural": "sea"})
     count = 0
-    for p in land_polygons(land_dir, box):
+    for p in land_polygons(land_dir, box) if land_dir else ():
         x.area(p, {"natural": "nosea", "layer": "-5"})
         count += 1
     for nodes, tags in trails:
         x.way(nodes, tags)
     for nodes, tags in borders:
         x.way(nodes, tags)
-    log(f"  land: {count} polygons; trail lines: {len(trails)}; country border lines: {len(borders)}")
+    stops = 0
+    if transit:
+        for nodes, tags in transit.ways:
+            x.way(nodes, tags)
+        for lat, lon, tags in transit.stops:
+            if s <= lat <= n and w <= lon <= e:
+                x.point(lat, lon, tags)
+                stops += 1
+    log(f"  land: {count} polygons; trail lines: {len(trails)}; country border lines: {len(borders)}"
+        + (f"; public transport: {len(transit.lines)} lines, {len(transit.ways)} line copies, {stops} stops" if transit else ""))
     return x
 
 
@@ -645,12 +949,13 @@ def build_region(path: str, a, size: int | None = None) -> list[dict]:
         log(f"  {size / MB:.0f} MB of OSM data from {date}, {len(boxes)} area(s)")
         trails = trail_ways(pbf)
         borders = border_ways(pbf)
+        transit = transit_data(pbf)
         kind = "ram" if size <= a.ram_mb * MB else "hd"
         results = []
         for i, box in enumerate(boxes):
             area = path if len(boxes) == 1 else f"{path}-{i + 1}"
             extra = work / f"extra-{i}.osm.pbf"
-            extra_for(box, Path(a.land), trails, borders).write(extra)
+            extra_for(box, Path(a.land), trails, borders, transit).write(extra)
             out = out_dir / file_name(area)
             tmp = out.with_name(out.name + ".tmp")
             try:
@@ -663,7 +968,7 @@ def build_region(path: str, a, size: int | None = None) -> list[dict]:
                 tmp.unlink(missing_ok=True)
                 write_map(Path(a.tools), pbf, extra, tmp, box, "hd", a.heap or java_heap(), a.threads)
             tmp.replace(out)
-            results.append({
+            record = {
                 "region": path,
                 "path": area,
                 "file": out.name,
@@ -673,7 +978,11 @@ def build_region(path: str, a, size: int | None = None) -> list[dict]:
                 "bbox": [round(v, 6) for v in box],
                 "osmBytes": size,
                 "minutes": round((time.time() - t0) / 60, 1),
-            })
+            }
+            if transit.lines:
+                side = write_transit(transit, out)
+                record["transit"] = {"file": side.name, "size": side.stat().st_size, "sha256": sha256_of(side)}
+            results.append(record)
             log(f"  wrote {out.name}: {out.stat().st_size / MB:.1f} MB")
         return results
     finally:
@@ -736,7 +1045,7 @@ def cmd_build(a):
         t = time.time()
         try:
             maps = build_region(path, a)
-            files = [Path(a.out) / m["file"] for m in maps]
+            files = [Path(a.out) / m["file"] for m in maps] + [Path(a.out) / m["transit"]["file"] for m in maps if "transit" in m]
             if a.release:
                 upload(a.release, files)
                 for m in maps:
@@ -913,6 +1222,8 @@ def cmd_catalog(a):
         if getattr(a, "assets", None) and Path(a.assets).exists():
             assets = {x["name"]: x["size"] for x in json.loads(Path(a.assets).read_text()).get("assets", [])}
         for f in sorted(Path(a.release_results).glob("*.json")):
+            if f.name.endswith(".transit.json"):  # a map's public transport side file
+                continue
             try:
                 rec = json.loads(f.read_text())
             except ValueError:
@@ -929,14 +1240,20 @@ def cmd_catalog(a):
             order.append(r)
         rec = results.get(r)
         if rec and "maps" in rec:
+            def url(m: dict, file: str) -> str:
+                return f"https://github.com/{repo}/releases/download/{m['tag']}/{file}" if m.get("tag") else file
+
             by_region[r] = [{
                 "region": r,
                 "path": m["path"],
-                "url": f"https://github.com/{repo}/releases/download/{m['tag']}/{m['file']}" if m.get("tag") else m["file"],
+                "url": url(m, m["file"]),
                 "size": m["size"],
                 "sha256": m["sha256"],
                 "date": m["date"],
                 "bbox": m["bbox"],
+                # The public transport lines' details (the app's Public transport layer).
+                **({"transit": {"url": url(m, m["transit"]["file"]), "size": m["transit"]["size"],
+                                "sha256": m["transit"]["sha256"]}} if "transit" in m else {}),
             } for m in rec["maps"]]
         elif r in plan["tooBig"]:
             by_region[r] = [{"region": r, "path": r, "status": "needs-funding", "osmBytes": plan["sizes"][r]}]

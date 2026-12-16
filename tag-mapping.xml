@@ -729,6 +729,20 @@
              text, on whatever the map keeps already: the app links a tapped place to its article. -->
         <osm-tag key="wikipedia" renderable="false" value="%s" />
         <osm-tag key="wikidata" renderable="false" value="%s" />
+        <!-- Public transport stops (maps.py: transit_data): the most important mode that stops
+             there, its name, its code, the lines' numbers and their places in the map's side
+             file (.transit.json). Only pt* keys, which no style draws: the app's Public transport
+             layer does. -->
+        <osm-tag key="pt_stop" value="train" zoom-appear="12" />
+        <osm-tag key="pt_stop" value="subway" zoom-appear="13" />
+        <osm-tag key="pt_stop" value="light_rail" zoom-appear="13" />
+        <osm-tag key="pt_stop" value="ferry" zoom-appear="13" />
+        <osm-tag key="pt_stop" value="tram" zoom-appear="14" />
+        <osm-tag key="pt_stop" value="bus" zoom-appear="15" />
+        <osm-tag key="pt_name" renderable="false" value="%s" />
+        <osm-tag key="pt_code" renderable="false" value="%s" />
+        <osm-tag key="pt_ref" renderable="false" value="%s" />
+        <osm-tag key="pt_ids" renderable="false" value="%s" />
     </pois>
     <ways>
         <osm-tag key="natural" value="cliff" zoom-appear="13" />
@@ -873,5 +887,24 @@
              text, on whatever the map keeps already: the app links a tapped place to its article. -->
         <osm-tag key="wikipedia" renderable="false" value="%s" />
         <osm-tag key="wikidata" renderable="false" value="%s" />
+        <!-- Public transport lines (maps.py: transit_lines): copies of the ways they run along,
+             one per colour of the rail-like lines (side by side by pt_offset), one for the buses;
+             the colour (#rrggbb), the numbers, and the lines' places in the side file. -->
+        <osm-tag key="pt" value="train" zoom-appear="8" />
+        <osm-tag key="pt" value="subway" zoom-appear="10" />
+        <osm-tag key="pt" value="light_rail" zoom-appear="10" />
+        <osm-tag key="pt" value="ferry" zoom-appear="9" />
+        <osm-tag key="pt" value="tram" zoom-appear="12" />
+        <osm-tag key="pt" value="bus" zoom-appear="13" />
+        <osm-tag key="pt_colour" renderable="false" value="%s" />
+        <osm-tag key="pt_offset" renderable="false" value="0" />
+        <osm-tag key="pt_offset" renderable="false" value="l05" />
+        <osm-tag key="pt_offset" renderable="false" value="r05" />
+        <osm-tag key="pt_offset" renderable="false" value="l1" />
+        <osm-tag key="pt_offset" renderable="false" value="r1" />
+        <osm-tag key="pt_offset" renderable="false" value="l15" />
+        <osm-tag key="pt_offset" renderable="false" value="r15" />
+        <osm-tag key="pt_ref" renderable="false" value="%s" />
+        <osm-tag key="pt_ids" renderable="false" value="%s" />
     </ways>
 </tag-mapping>

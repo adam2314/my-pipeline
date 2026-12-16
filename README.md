@@ -13,6 +13,21 @@ data MapAround's Topo style draws for the outdoors that those maps leave out:
   and on a dirt road `trail_track=any|high|4x4|minor`, so the style colours the road's edges),
   the way the app makes them from its own "Marked trails" download, so the app doesn't need that
   download for these maps.
+- **Public transport**, from the `route=train|subway|light_rail|monorail|tram|ferry|bus|trolleybus|share_taxi`
+  relations, for the app's Public transport layer:
+  - **Lines:** copies of the ways a line runs along, tagged `pt` (train, subway, light_rail,
+    tram, ferry, bus), `pt_colour` (`#rrggbb`), `pt_ref` (the line numbers, `;`-separated) and
+    `pt_ids`. The rail-like lines get one copy per colour, side by side (`pt_offset`, at most 4).
+    The buses share one copy, since a main street has dozens.
+  - **Stops:** points tagged `pt_stop` (the most important mode that stops there), `pt_name`,
+    `pt_code` (the stop's number), `pt_ref` and `pt_ids`.
+  - **Line details:** `pt_ids` are the lines' places, in base 36, in a side file next to the map
+    (`<map name>.transit.json`). It holds each line's number, name, colour, operator, network,
+    its routes (OpenStreetMap relation, from, to) and its extent (its stops and its ways'
+    ends). A route_master's routes are one line; without one, the routes with the same mode,
+    number and network are.
+  - **Old apps:** the copies and stops have only `pt*` keys, so a style that doesn't know them
+    draws nothing new.
 - **Cliffs, arêtes, ridges, earth banks**, bare rock, sand, shingle, glaciers, saddles, rocks,
   waterfalls.
 - **Paths and tracks**: `sac_scale` (hiking … difficult_alpine_hiking), `trail_visibility`,
@@ -44,8 +59,9 @@ maps can use them; the extra data shows with a style that draws it.
    [osmium](https://osmcode.org/osmium-tool/): the Caribbean islands out of Central America, South
    Georgia and the South Sandwich Islands out of South America, the Kerguelen Islands and the
    Amsterdam and Saint Paul Islands out of Australia and Oceania (below).
-2. Makes the trail lines from the route relations and the country border lines from the border
-   relations (pyosmium), and the land and sea for the map's
+2. Makes the trail lines and the public transport lines and stops from the route relations, and
+   the country border lines from the border relations (pyosmium). The lines' details go in the
+   side file. Then it makes the land and sea for the map's
    area from the [land polygons](https://osmdata.openstreetmap.de/data/land-polygons.html)
    (`natural=nosea` / `natural=sea`, as mapsforge-creator does), into a small extra `.pbf`.
 3. Runs [Osmosis](https://github.com/openstreetmap/osmosis) with the
@@ -137,6 +153,7 @@ as needing funding) or `--ram-mb` (written via disk instead).
   downloaded file; maps from mapsforge.org have the same file names, so they're offered an update to
   these.
 - `bbox`: south, west, north, east.
+- `transit`: the map's public transport side file (`url`, `size`, `sha256`), when it has lines.
 - No `url`: not available, with `status` `needs-funding` or `unavailable` (not built yet, or its
   build failed and there's no earlier one).
 
@@ -156,6 +173,8 @@ These are shared with [MapAround](https://github.com/adam2314/maparound); change
   without marked trails, and regions only mapsforge.org has are listed the same way. A switch in
   the app shows the whole mapsforge.org list instead. An installed mapsforge.org map (no `MapAround
   maps` comment) is offered this one as an update.
+- The number after `MapAround maps` (2: public transport lines and stops), the `pt*` tags and the
+  `.transit.json` side file's format, for the app's Public transport layer.
 
 ## Building a region on your computer
 

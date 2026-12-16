@@ -138,6 +138,110 @@ class Borders(unittest.TestCase):
         self.assertEqual([([1, 2], line), ([4, 5], line), ([5, 6], dashed), ([7, 8], dashed)], maps.border_ways(path))
 
 
+class PublicTransport(unittest.TestCase):
+    def test_colours(self):
+        self.assertEqual("#e2001a", maps.pt_colour("#E2001A"))
+        self.assertEqual("#e2001a", maps.pt_colour("e2001a"))
+        self.assertEqual("#ff0000", maps.pt_colour("#f00"))
+        self.assertEqual("#ff0000", maps.pt_colour(" Red "))
+        for bad in (None, "", "#12345", "#gg0000", "red;blue", "#ff0000;#00ff00"):
+            self.assertIsNone(maps.pt_colour(bad))
+
+    def test_line_numbers_in_order(self):
+        refs = ["S10", "10", "", "2", "S2", "10א", "Night", "1"]
+        self.assertEqual(["1", "2", "10", "10א", "S2", "S10", "Night", ""], sorted(refs, key=maps.ref_key))
+        self.assertEqual("1;2;10", maps.pt_refs(["10", "2", "1", "2", ""]))
+        self.assertEqual("1;2;+2", maps.pt_refs(["4", "3", "2", "1"], 2))
+        self.assertEqual(["0", "9", "a", "z", "10", "2s"], [maps.b36(i) for i in (0, 9, 10, 35, 36, 100)])
+
+    def test_rail_lines_side_by_side_by_colour(self):
+        red, blue = "#ff0000", "#0000ff"
+        lines = maps.transit_lines([("2", "tram", "3", blue), ("0", "train", "S1", red), ("1", "train", "S2", red)])
+        self.assertEqual([
+            {"pt": "train", "pt_offset": "l05", "pt_colour": red, "pt_ref": "S1;S2", "pt_ids": "0;1"},
+            {"pt": "tram", "pt_offset": "r05", "pt_colour": blue, "pt_ref": "3", "pt_ids": "2"},
+        ], lines)
+        # Without a colour: one copy per mode. Past 4 colours, the rest share the 4th.
+        many = [(str(i), "train", f"S{i}", f"#00000{i}") for i in range(1, 7)]
+        lines = maps.transit_lines(many + [("9", "tram", "9", None)])
+        self.assertEqual(4, len(lines))
+        self.assertEqual(["l15", "l05", "r05", "r15"], [t["pt_offset"] for t in lines])
+        self.assertEqual("9;S4;S5;S6", lines[3]["pt_ref"])
+        self.assertEqual("4;5;6;9", lines[3]["pt_ids"])
+
+    def test_buses_on_one_copy(self):
+        buses = [(str(i), "bus", str(n), None) for i, n in enumerate([18, 5, 61, 5])]
+        self.assertEqual([{"pt": "bus", "pt_ref": "5;18;61", "pt_ids": "1;3;0;2"}], maps.transit_lines(buses))
+        # One colour for all: kept. A tram on the same street: a copy of its own.
+        green = "#00a000"
+        lines = maps.transit_lines([("0", "bus", "1", green), ("1", "bus", "2", green), ("2", "tram", "T", None)])
+        self.assertEqual([{"pt": "tram", "pt_offset": "0", "pt_ref": "T", "pt_ids": "2"},
+                          {"pt": "bus", "pt_colour": green, "pt_ref": "1;2", "pt_ids": "0;1"}], lines)
+        many = [(str(i), "bus", str(i), None) for i in range(20)]
+        self.assertTrue(maps.transit_lines(many)[0]["pt_ref"].endswith(";11;+8"))
+
+    def test_the_map_keeps_them(self):
+        mapping = (maps.HERE / "tag-mapping.xml").read_text(encoding="utf-8")
+        for key in ("pt", "pt_stop"):
+            self.assertRegex(mapping, f'key="{key}" value="bus" zoom-appear="\\d+"')
+        for key in ("pt_colour", "pt_ref", "pt_ids", "pt_name", "pt_code"):
+            self.assertRegex(mapping, f'key="{key}" renderable="false" value="%s"')
+        self.assertIn(f"{maps.MARKER} 2:", maps.COMMENT)
+
+    @unittest.skipUnless(HAS_OSMIUM, "needs pip install osmium shapely pyshp")
+    def test_from_route_relations(self):
+        import osmium
+        from osmium.osm import Location
+        from osmium.osm.mutable import Node, Relation, Way
+
+        path = Path(tempfile.mkdtemp()) / "transit.osm.pbf"
+        w = osmium.SimpleWriter(str(path))
+        try:
+            for i in range(1, 6):
+                w.add_node(Node(id=i, location=Location(35.0 + i / 100, 32.0), version=1))
+            w.add_node(Node(id=10, location=Location(35.05, 32.001), tags={"name": "Central", "ref": "123"}, version=1))
+            w.add_node(Node(id=11, location=Location(35.03, 32.0), tags={"name": "Central Station"}, version=1))
+            w.add_way(Way(id=20, nodes=[1, 2, 3], tags={"railway": "rail"}, version=1))
+            w.add_way(Way(id=21, nodes=[3, 4, 5], tags={"highway": "primary"}, version=1))
+            w.add_relation(Relation(id=30, members=[("w", 20, ""), ("n", 11, "stop")],
+                                    tags={"type": "route", "route": "train", "ref": "S1", "colour": "red"}, version=1))
+            # Line 18 both ways: the stop's pole (platform) rather than its place on the road (stop).
+            w.add_relation(Relation(id=31, members=[("n", 11, "stop"), ("n", 10, "platform"), ("w", 21, "")],
+                                    tags={"type": "route", "route": "bus", "ref": "18", "from": "A", "to": "B"}, version=1))
+            w.add_relation(Relation(id=32, members=[("w", 21, ""), ("n", 10, "platform")],
+                                    tags={"type": "route", "route": "bus", "ref": "18", "from": "B", "to": "A"}, version=1))
+            w.add_relation(Relation(id=33, members=[("r", 31, ""), ("r", 32, "")],
+                                    tags={"type": "route_master", "route_master": "bus", "ref": "18", "name": "Line 18",
+                                          "colour": "#00f"}, version=1))
+            w.add_relation(Relation(id=34, members=[("w", 21, "")],
+                                    tags={"type": "route", "route": "bus", "ref": "5", "network": "X"}, version=1))
+            w.add_relation(Relation(id=35, members=[("w", 21, "")], tags={"type": "route", "route": "hiking"}, version=1))
+        finally:
+            w.close()
+        t = maps.transit_data(path)
+        # A line's extent: its stops and its ways' ends (bus 5 has no stops in OSM, still one).
+        self.assertEqual([
+            {"id": "0", "mode": "train", "ref": "S1", "colour": "#ff0000", "routes": [{"osm": 30}], "bbox": [32.0, 35.01, 32.0, 35.03]},
+            {"id": "1", "mode": "bus", "ref": "5", "network": "X", "routes": [{"osm": 34}], "bbox": [32.0, 35.03, 32.0, 35.05]},
+            {"id": "2", "mode": "bus", "ref": "18", "name": "Line 18", "colour": "#0000ff",
+             "routes": [{"osm": 31, "from": "A", "to": "B"}, {"osm": 32, "from": "B", "to": "A"}],
+             "bbox": [32.0, 35.03, 32.001, 35.05]},
+        ], t.lines)
+        self.assertEqual([
+            ([1, 2, 3], {"pt": "train", "pt_offset": "0", "pt_colour": "#ff0000", "pt_ref": "S1", "pt_ids": "0"}),
+            ([3, 4, 5], {"pt": "bus", "pt_ref": "5;18", "pt_ids": "1;2"}),
+        ], t.ways)
+        stops = sorted(t.stops, key=lambda s: s[1])
+        self.assertEqual([
+            (32.0, 35.03, {"pt_stop": "train", "pt_name": "Central Station", "pt_ref": "S1", "pt_ids": "0"}),
+            (32.001, 35.05, {"pt_stop": "bus", "pt_name": "Central", "pt_code": "123", "pt_ref": "18", "pt_ids": "2"}),
+        ], [(round(a, 6), round(b, 6), c) for a, b, c in stops])
+        # The side file, next to the map.
+        side = maps.write_transit(t, path.with_name("asia__israel.map"))
+        self.assertEqual("asia__israel.transit.json", side.name)
+        self.assertEqual(t.lines, json.loads(side.read_text(encoding="utf-8"))["lines"])
+
+
 class Plan(unittest.TestCase):
     def test_jobs_filled_biggest_first(self):
         mb = maps.MB
@@ -322,11 +426,25 @@ class Catalog(unittest.TestCase):
         self.assertIn("maps-2026-11/", by["europe/liechtenstein"]["url"])
         self.assertIn("maps-2026-12/", by["europe/malta"]["url"])
 
+    def test_public_transport_next_to_its_map(self):
+        r = self.built("r1", "europe/liechtenstein", tag="maps-2026-12")
+        rec = r / "europe__liechtenstein.json"
+        data = json.loads(rec.read_text())
+        data["maps"][0]["transit"] = {"file": "europe__liechtenstein.transit.json", "size": 45, "sha256": "bb"}
+        rec.write_text(json.dumps(data))
+        self.built("r1", "europe/malta", tag="maps-2026-12")  # no lines
+        by = {m["path"]: m for m in self.catalog(r, None, "c.json")["maps"]}
+        self.assertEqual({"url": "https://github.com/o/r/releases/download/maps-2026-12/europe__liechtenstein.transit.json",
+                          "size": 45, "sha256": "bb"}, by["europe/liechtenstein"]["transit"])
+        self.assertNotIn("transit", by["europe/malta"])
+
     def test_maps_of_a_job_that_died_from_their_records_in_the_release(self):
         # The job built Liechtenstein and Malta, uploaded them with their records, and was
         # stopped: no results. Malta's file was being replaced when it stopped.
         rel = self.built("release", "europe/liechtenstein", tag="maps-2026-12")
         self.built("release", "europe/malta", tag="maps-2026-12")
+        # A map's public transport side file isn't a record.
+        (rel / "europe__malta.transit.json").write_text('{"version":1,"lines":[{"id":"0","name":"קו 1"}]}', encoding="utf-8")
         assets = self.dir / "assets.json"
         assets.write_text(json.dumps({"assets": [{"name": "europe__liechtenstein.map", "size": 123},
                                                  {"name": "europe__malta.map", "size": 99}]}))
@@ -364,6 +482,7 @@ class ExtraFile(unittest.TestCase):
         x.area(Polygon([(0.1, 0.1), (0.1, 0.9), (0.9, 0.9), (0.9, 0.1)], [[(0.4, 0.4), (0.4, 0.6), (0.6, 0.6), (0.6, 0.4)]]),
                {"natural": "nosea", "layer": "-5"})
         x.way([1, 2, 3], {"trail": "hiking", "trail_colour": "red"})
+        x.point(0.5, 0.25, {"pt_stop": "bus", "pt_ids": "0"})
         path = Path(tempfile.mkdtemp()) / "extra.osm.pbf"
         x.write(path)
         seen = []
@@ -375,7 +494,9 @@ class ExtraFile(unittest.TestCase):
         for k in "nwr":
             self.assertEqual(ids[k], sorted(ids[k]))
             self.assertTrue(all(i >= maps.NEW_ID for i in ids[k]))
-        self.assertEqual(12, len(ids["n"]))
+        self.assertEqual(13, len(ids["n"]))
+        # A stop: a point with its tags.
+        self.assertEqual([{"pt_stop": "bus", "pt_ids": "0"}], [t for k, _, t in seen if k == "n" and t])
         # The land with a hole is a multipolygon relation.
         rel = [t for k, _, t in seen if k == "r"]
         self.assertEqual([{"type": "multipolygon", "natural": "nosea", "layer": "-5"}], rel)

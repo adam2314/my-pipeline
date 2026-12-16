@@ -169,9 +169,15 @@ jobs:
           gh release download maps-latest --pattern catalog.json --output previous.json || true
           mkdir -p results release-results
           # The records next to the month's maps: a job stopped at its time limit reports nothing,
-          # but the maps it uploaded are there.
-          gh release download "$TAG" --pattern '*.json' --dir release-results || true
+          # but the maps it uploaded are there. Only the records (<region>.json), not the maps'
+          # public transport side files (<map>.transit.json).
           gh release view "$TAG" --json assets > assets.json || echo '{"assets": []}' > assets.json
+          records=()
+          while read -r name; do records+=(--pattern "$name"); done < <(jq -r \
+            '.assets[].name | select(endswith(".json") and (endswith(".transit.json") | not))' assets.json)
+          if [ ${#records[@]} -gt 0 ]; then
+            gh release download "$TAG" "${records[@]}" --dir release-results || true
+          fi
           python maps.py catalog --plan plan.json --results results --release-results release-results \
             --assets assets.json --previous previous.json --out catalog.json --prune
           gh release upload maps-latest catalog.json --clobber
