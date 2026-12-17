@@ -889,14 +889,16 @@
         <osm-tag key="wikidata" renderable="false" value="%s" />
         <!-- Public transport lines (maps.py: transit_lines): copies of the ways they run along,
              one per colour of the rail-like lines (side by side by pt_offset), one for the buses;
-             the colour (#rrggbb), the numbers, and the lines' places in the side file. -->
+             the colour, the numbers, and the lines' places in the side file. The writer stores
+             a "#rrggbb" value of a key with "colour" in it only as a number, its ARGB (%i), and
+             drops it when the key is listed as %s: %f is the entry the numbers need. -->
         <osm-tag key="pt" value="train" zoom-appear="8" />
         <osm-tag key="pt" value="subway" zoom-appear="10" />
         <osm-tag key="pt" value="light_rail" zoom-appear="10" />
         <osm-tag key="pt" value="ferry" zoom-appear="9" />
         <osm-tag key="pt" value="tram" zoom-appear="12" />
         <osm-tag key="pt" value="bus" zoom-appear="13" />
-        <osm-tag key="pt_colour" renderable="false" value="%s" />
+        <osm-tag key="pt_colour" renderable="false" value="%f" />
         <osm-tag key="pt_offset" renderable="false" value="0" />
         <osm-tag key="pt_offset" renderable="false" value="l05" />
         <osm-tag key="pt_offset" renderable="false" value="r05" />

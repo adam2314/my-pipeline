@@ -154,12 +154,19 @@ class PublicTransport(unittest.TestCase):
         self.assertEqual("1;2;+2", maps.pt_refs(["4", "3", "2", "1"], 2))
         self.assertEqual(["0", "9", "a", "z", "10", "2s"], [maps.b36(i) for i in (0, 9, 10, 35, 36, 100)])
 
+    def test_what_the_writer_would_take_for_a_number_stays_text(self):
+        # Its "m"s left out and "," read as ".", a number: with a ";" after it (the app leaves it out).
+        for v in ("21512", "174", "3", "0", "-2", "1.5", "1,5", "1m", "m1m"):
+            self.assertEqual(v + ";", maps.as_text(v))
+        for v in ("5;18", "S1", "1g", "2s", "m", "Central", "10א", "\u0663", "1e5", "0x1", ""):
+            self.assertEqual(v, maps.as_text(v))
+
     def test_rail_lines_side_by_side_by_colour(self):
         red, blue = "#ff0000", "#0000ff"
         lines = maps.transit_lines([("2", "tram", "3", blue), ("0", "train", "S1", red), ("1", "train", "S2", red)])
         self.assertEqual([
             {"pt": "train", "pt_offset": "l05", "pt_colour": red, "pt_ref": "S1;S2", "pt_ids": "0;1"},
-            {"pt": "tram", "pt_offset": "r05", "pt_colour": blue, "pt_ref": "3", "pt_ids": "2"},
+            {"pt": "tram", "pt_offset": "r05", "pt_colour": blue, "pt_ref": "3;", "pt_ids": "2;"},
         ], lines)
         # Without a colour: one copy per mode. Past 4 colours, the rest share the 4th.
         many = [(str(i), "train", f"S{i}", f"#00000{i}") for i in range(1, 7)]
@@ -175,7 +182,7 @@ class PublicTransport(unittest.TestCase):
         # One colour for all: kept. A tram on the same street: a copy of its own.
         green = "#00a000"
         lines = maps.transit_lines([("0", "bus", "1", green), ("1", "bus", "2", green), ("2", "tram", "T", None)])
-        self.assertEqual([{"pt": "tram", "pt_offset": "0", "pt_ref": "T", "pt_ids": "2"},
+        self.assertEqual([{"pt": "tram", "pt_offset": "0", "pt_ref": "T", "pt_ids": "2;"},
                           {"pt": "bus", "pt_colour": green, "pt_ref": "1;2", "pt_ids": "0;1"}], lines)
         many = [(str(i), "bus", str(i), None) for i in range(20)]
         self.assertTrue(maps.transit_lines(many)[0]["pt_ref"].endswith(";11;+8"))
@@ -184,8 +191,11 @@ class PublicTransport(unittest.TestCase):
         mapping = (maps.HERE / "tag-mapping.xml").read_text(encoding="utf-8")
         for key in ("pt", "pt_stop"):
             self.assertRegex(mapping, f'key="{key}" value="bus" zoom-appear="\\d+"')
-        for key in ("pt_colour", "pt_ref", "pt_ids", "pt_name", "pt_code"):
+        for key in ("pt_ref", "pt_ids", "pt_name", "pt_code"):
             self.assertRegex(mapping, f'key="{key}" renderable="false" value="%s"')
+        # The writer stores a "colour" key's #rrggbb as a number: a %s one would be dropped.
+        self.assertRegex(mapping, 'key="pt_colour" renderable="false" value="%f"')
+        self.assertNotRegex(mapping, 'key="pt_colour" renderable="false" value="%s"')
         self.assertIn(f"{maps.MARKER} 2:", maps.COMMENT)
 
     @unittest.skipUnless(HAS_OSMIUM, "needs pip install osmium shapely pyshp")
@@ -228,13 +238,13 @@ class PublicTransport(unittest.TestCase):
              "bbox": [32.0, 35.03, 32.001, 35.05]},
         ], t.lines)
         self.assertEqual([
-            ([1, 2, 3], {"pt": "train", "pt_offset": "0", "pt_colour": "#ff0000", "pt_ref": "S1", "pt_ids": "0"}),
+            ([1, 2, 3], {"pt": "train", "pt_offset": "0", "pt_colour": "#ff0000", "pt_ref": "S1", "pt_ids": "0;"}),
             ([3, 4, 5], {"pt": "bus", "pt_ref": "5;18", "pt_ids": "1;2"}),
         ], t.ways)
         stops = sorted(t.stops, key=lambda s: s[1])
         self.assertEqual([
-            (32.0, 35.03, {"pt_stop": "train", "pt_name": "Central Station", "pt_ref": "S1", "pt_ids": "0"}),
-            (32.001, 35.05, {"pt_stop": "bus", "pt_name": "Central", "pt_code": "123", "pt_ref": "18", "pt_ids": "2"}),
+            (32.0, 35.03, {"pt_stop": "train", "pt_name": "Central Station", "pt_ref": "S1", "pt_ids": "0;"}),
+            (32.001, 35.05, {"pt_stop": "bus", "pt_name": "Central", "pt_code": "123;", "pt_ref": "18;", "pt_ids": "2;"}),
         ], [(round(a, 6), round(b, 6), c) for a, b, c in stops])
         # The side file, next to the map.
         side = maps.write_transit(t, path.with_name("asia__israel.map"))

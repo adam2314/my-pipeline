@@ -26,6 +26,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -459,6 +460,18 @@ def ref_key(ref: str):
     return (0 if i == 0 else 1, ref[:i], int(ref[i:j]), ref[j:])
 
 
+# The map writer (mapsforge 0.25) reads a value as a number when, its "m"s left out and "," read as
+# ".", it is one (OSMUtils.parseDoubleUnit: -?\d+(\.\d+)?, Java's ASCII \d), and then drops it from a
+# key that tag-mapping.xml lists as %s: a stop's code "21512", a lone line number "174", a line id
+# "3" or "1m". Such a value gets a ";" after it, which the app leaves out.
+WRITER_NUMBER = re.compile(r"-?[0-9]+(\.[0-9]+)?")
+
+
+def as_text(value: str) -> str:
+    """[value] as the map writer keeps it as text (%s): with a ";" after it when it would be a number."""
+    return value + ";" if WRITER_NUMBER.fullmatch(value.replace("m", "").replace(",", ".")) else value
+
+
 def b36(i: int) -> str:
     """A line's place in the side file, as copies and stops name it."""
     s = ""
@@ -501,8 +514,8 @@ def transit_lines(on_way: list[tuple[str, str, str, str | None]]) -> list[dict[s
             tags["pt_colour"] = g[0][3]
         refs = pt_refs(x[2] for x in g)
         if refs:
-            tags["pt_ref"] = refs
-        tags["pt_ids"] = ";".join(dict.fromkeys(x[0] for x in g))
+            tags["pt_ref"] = as_text(refs)
+        tags["pt_ids"] = as_text(";".join(dict.fromkeys(x[0] for x in g)))
         out.append(tags)
     buses = [x for x in on_way if x[1] == "bus"]
     if buses:
@@ -512,8 +525,8 @@ def transit_lines(on_way: list[tuple[str, str, str, str | None]]) -> list[dict[s
             tags["pt_colour"] = colours.pop()
         refs = pt_refs((x[2] for x in buses), PT_BUS_REFS)
         if refs:
-            tags["pt_ref"] = refs
-        tags["pt_ids"] = ";".join(dict.fromkeys(x[0] for x in sorted(buses, key=lambda x: ref_key(x[2]))))
+            tags["pt_ref"] = as_text(refs)
+        tags["pt_ids"] = as_text(";".join(dict.fromkeys(x[0] for x in sorted(buses, key=lambda x: ref_key(x[2])))))
         out.append(tags)
     return out
 
@@ -648,14 +661,14 @@ def transit_data(pbf: Path) -> Transit:
             tags = {"pt_stop": ordered[on[0]]["mode"]}
             name = n.tags.get("name")
             if name:
-                tags["pt_name"] = name
+                tags["pt_name"] = as_text(name)
             code = n.tags.get("ref")
             if code:
-                tags["pt_code"] = code
+                tags["pt_code"] = as_text(code)
             refs = pt_refs(ordered[p]["ref"] for p in on)
             if refs:
-                tags["pt_ref"] = refs
-            tags["pt_ids"] = ";".join(b36(p) for p in on)
+                tags["pt_ref"] = as_text(refs)
+            tags["pt_ids"] = as_text(";".join(b36(p) for p in on))
             x.stops.append((lat, lon, tags))
             for p in on:
                 extend(p, lat, lon)
