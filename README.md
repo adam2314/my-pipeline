@@ -212,6 +212,28 @@ fields, on the 0.5° grid) and are read with ecCodes.
     pip install "eccodes>=2.38" numpy pillow
     python weather.py --out weather --hours 6
 
+## Israel's buses
+
+OpenStreetMap, which the maps take their lines from, has only part of Israel's buses (about 570
+lines in December 2026, of about 3,100). [transit_il.py](transit_il.py) takes them all from the
+**Ministry of Transport's GTFS feed** (the National Public Transport Authority, made each night at
+`https://gtfs.mot.gov.il/gtfsfiles/`) every night ([transit.yml](.github/workflows/transit.yml)):
+the buses and share taxis running in the next 14 days, as `israel.transit.json.gz` (about 3.5 MB)
+with a `manifest.json`, on the `transit` branch (one commit, replaced each time), which the app
+and browsers read from `https://raw.githubusercontent.com/adam2314/my-pipeline/transit/`. In
+Israel the app prefers it to the maps' buses; trains and light rail stay from the maps.
+
+The lines run along the streets as the feed's shapes do. Lines on the same street share its points
+exactly (the Ministry draws them all on one road network), so the streets are cut into ways where
+the routes along them change, each way once with the routes along it, as the maps' copies of
+OpenStreetMap ways. Each route (a line's direction or alternative) says on which of the 14 days it
+runs, for a day's map. The format is at the top of transit_il.py. It reads the Ministry's new form of
+the feed too (Gtfs_10_days.zip for now, which will take the main file's name): without the
+Ministry's line numbers, a line's routes are those of an operator's number whose ends meet. About
+a minute, the standard library only:
+
+    python transit_il.py --out transit [--feed israel-public-transportation.zip]
+
 ## Licences
 
 - The maps: data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright); the
@@ -222,4 +244,7 @@ fields, on the 0.5° grid) and are read with ecCodes.
 - The build runs Osmosis (public domain; its libraries have their own licences) and the mapsforge
   map writer (LGPL-3.0); they aren't part of this repository.
 - The weather: NOAA's GFS, public domain (a work of the US government); credit NOAA where shown.
+- Israel's buses: the Ministry of Transport's GTFS feed (National Public Transport Authority),
+  free to use and pass on (data.gov.il: open for free use, no permission needed; Israel's
+  Copyright Act, section 5, gives no copyright in facts or data); credit the Ministry where shown.
 - The rest of this repository: GPL-3.0 ([LICENSE](LICENSE)), like MapAround.

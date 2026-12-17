@@ -1,0 +1,50 @@
+name: Transit
+
+# Israel's buses for MapAround (transit_il.py): the Ministry of Transport's GTFS feed, made each
+# night, as a compact file of the next 14 days, on the `transit` branch (one commit, replaced each
+# time), which the app and browsers read from raw.githubusercontent.com (CORS; release downloads
+# don't allow it).
+
+on:
+  schedule:
+    - cron: "15 1 * * *" # 03:15 in Israel in winter (04:15 in summer); the feed is made in the evening (its files say about 19:30)
+  workflow_dispatch:
+    inputs:
+      feed:
+        description: "The feed's address (default: the Ministry's)"
+        required: false
+
+permissions:
+  contents: write # the transit branch
+
+concurrency:
+  group: transit
+  cancel-in-progress: true
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  transit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: The buses of the next 14 days
+        env:
+          FEED: ${{ inputs.feed }}
+        run: python transit_il.py --out "$RUNNER_TEMP/transit" ${FEED:+--feed "$FEED"}
+      - name: On the transit branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/transit"
+          git init -q -b transit
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -q -m "Israel's buses from $(python -c 'import json; print(json.load(open("manifest.json"))["start"])')"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" transit
