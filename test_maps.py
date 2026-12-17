@@ -196,7 +196,7 @@ class PublicTransport(unittest.TestCase):
         # The writer stores a "colour" key's #rrggbb as a number: a %s one would be dropped.
         self.assertRegex(mapping, 'key="pt_colour" renderable="false" value="%f"')
         self.assertNotRegex(mapping, 'key="pt_colour" renderable="false" value="%s"')
-        self.assertIn(f"{maps.MARKER} 2:", maps.COMMENT)
+        self.assertRegex(maps.COMMENT, f"{maps.MARKER} [2-9]:")
 
     @unittest.skipUnless(HAS_OSMIUM, "needs pip install osmium shapely pyshp")
     def test_from_route_relations(self):
@@ -250,6 +250,53 @@ class PublicTransport(unittest.TestCase):
         side = maps.write_transit(t, path.with_name("asia__israel.map"))
         self.assertEqual("asia__israel.transit.json", side.name)
         self.assertEqual(t.lines, json.loads(side.read_text(encoding="utf-8"))["lines"])
+
+
+class LanesAndSignposts(unittest.TestCase):
+    KEYS = ("turn:lanes", "turn:lanes:forward", "turn:lanes:backward", "destination", "destination:forward",
+            "destination:backward", "destination:ref", "junction:ref")
+    VALUES = ("21512", "174", "3", "0", "-2", "1.5", "1,5", "1m", "m1m", "m-1", "1.m5", "5;18", "S1", "1g", "2s", "m",
+              "Central", "10א", "1e5", "0x1", "12A", "1,5,3", ".5", "5.", "1-", "Haifa;Netanya", "תל אביב")
+
+    def translations(self):
+        import xml.etree.ElementTree as ET
+        root = ET.parse(maps.HERE / "tag-transform.xml").getroot()
+        return {t.findtext("name"): t for t in root.iter("translation")}
+
+    def test_the_map_keeps_them(self):
+        mapping = (maps.HERE / "tag-mapping.xml").read_text(encoding="utf-8")
+        ways = mapping[mapping.index("<ways>"):]
+        for key in self.KEYS:
+            self.assertIn(f'<osm-tag key="{key}" renderable="false" value="%s" />', ways)
+        import re
+        pois = "".join(re.findall("<pois>(.*?)</pois>", mapping, re.S))
+        self.assertIn('<osm-tag key="junction:ref" renderable="false" value="%s" />', pois)
+        self.assertIn(f"{maps.MARKER} 3:", maps.COMMENT)
+
+    def test_what_the_writer_would_take_for_a_number_gets_a_semicolon(self):
+        import re
+        tr = self.translations()
+        for name, key in (("number-like destination:ref as text", "destination:ref"),
+                          ("number-like junction:ref as text", "junction:ref"),
+                          ("number-like destination as text", "destination"),
+                          ("motorway exit number, number-like", "ref")):
+            match = next(t for t in tr[name].find("match") if t.get("k") == key)
+            out = next(t for t in tr[name].find("output") if t.get("from_match") == match.get("match_id"))
+            self.assertEqual("{1};", out.get("v"))
+            for v in self.VALUES:
+                m = re.fullmatch(match.get("v"), v)
+                self.assertEqual(maps.as_text(v), m.expand(r"\1;") if m else v, f"{name}: {v}")
+
+    def test_an_exit_number_that_is_text_kept_as_it_is(self):
+        import re
+        tr = self.translations()["motorway exit number"]
+        match = next(t for t in tr.find("match") if t.get("k") == "ref")
+        self.assertEqual("{2}", next(t for t in tr.find("output") if t.get("from_match") == "v").get("v"))
+        for v in self.VALUES:
+            m = re.fullmatch(match.get("v"), v)
+            self.assertEqual(maps.as_text(v) == v, m is not None, v)
+            if m:
+                self.assertEqual(v, m.group(2))
 
 
 class Plan(unittest.TestCase):
@@ -447,6 +494,18 @@ class Catalog(unittest.TestCase):
         self.assertEqual({"url": "https://github.com/o/r/releases/download/maps-2026-12/europe__liechtenstein.transit.json",
                           "size": 45, "sha256": "bb"}, by["europe/liechtenstein"]["transit"])
         self.assertNotIn("transit", by["europe/malta"])
+
+    def test_search_index_next_to_its_map(self):
+        r = self.built("r1", "europe/liechtenstein", tag="maps-2026-12")
+        rec = r / "europe__liechtenstein.json"
+        data = json.loads(rec.read_text())
+        data["maps"][0]["search"] = {"file": "europe__liechtenstein.search", "size": 4000, "sha256": "cc", "format": 1}
+        rec.write_text(json.dumps(data))
+        self.built("r1", "europe/malta", tag="maps-2026-12")  # built before there were indexes
+        by = {m["path"]: m for m in self.catalog(r, None, "c.json")["maps"]}
+        self.assertEqual({"url": "https://github.com/o/r/releases/download/maps-2026-12/europe__liechtenstein.search",
+                          "size": 4000, "sha256": "cc", "format": 1}, by["europe/liechtenstein"]["search"])
+        self.assertNotIn("search", by["europe/malta"])
 
     def test_maps_of_a_job_that_died_from_their_records_in_the_release(self):
         # The job built Liechtenstein and Malta, uploaded them with their records, and was

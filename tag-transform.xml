@@ -1470,6 +1470,72 @@
         </output>
     </translation-->
 
+    <!-- Signposts kept in the maps for the app's navigation (tag-mapping.xml): the writer reads a
+         value as a number when, its "m"s left out and "," read as ".", it is one (-?\d+(\.\d+)?),
+         and drops it from a key listed as %s. Such a value gets a ";" after it, which the app leaves
+         out (maps.py: as_text): "destination:ref=1", "junction:ref=21". -->
+    <translation>
+        <name>number-like destination:ref as text</name>
+        <description>keeps "1" as "1;"</description>
+        <match type="way" mode="and">
+            <tag k="destination:ref" v="^(m*-?[0-9m]*[0-9][0-9m]*([.,][0-9m]*[0-9][0-9m]*)?)$" match_id="v"/>
+        </match>
+        <output>
+            <copy-unmatched/>
+            <tag k="destination:ref" from_match="v" v="{1};"/>
+        </output>
+    </translation>
+    <translation>
+        <name>number-like junction:ref as text</name>
+        <description>keeps "21" as "21;"</description>
+        <match type="way" mode="and">
+            <tag k="junction:ref" v="^(m*-?[0-9m]*[0-9][0-9m]*([.,][0-9m]*[0-9][0-9m]*)?)$" match_id="v"/>
+        </match>
+        <output>
+            <copy-unmatched/>
+            <tag k="junction:ref" from_match="v" v="{1};"/>
+        </output>
+    </translation>
+    <translation>
+        <name>number-like destination as text</name>
+        <description>keeps "6" as "6;"</description>
+        <match type="way" mode="and">
+            <tag k="destination" v="^(m*-?[0-9m]*[0-9][0-9m]*([.,][0-9m]*[0-9][0-9m]*)?)$" match_id="v"/>
+        </match>
+        <output>
+            <copy-unmatched/>
+            <tag k="destination" from_match="v" v="{1};"/>
+        </output>
+    </translation>
+    <!-- A motorway exit's number (the junction node's ref) as junction:ref, as on the exit's link
+         way: only the junctions keep it, not every point with a ref (bus stops' codes). -->
+    <translation>
+        <name>motorway exit number, number-like</name>
+        <description>highway=motorway_junction ref=21 to junction:ref=21;</description>
+        <match type="node" mode="and">
+            <tag k="highway" v="motorway_junction" match_id="h"/>
+            <tag k="ref" v="^(m*-?[0-9m]*[0-9][0-9m]*([.,][0-9m]*[0-9][0-9m]*)?)$" match_id="v"/>
+        </match>
+        <output>
+            <copy-unmatched/>
+            <tag k="highway" v="motorway_junction"/>
+            <tag k="junction:ref" from_match="v" v="{1};"/>
+        </output>
+    </translation>
+    <translation>
+        <name>motorway exit number</name>
+        <description>highway=motorway_junction ref=21A to junction:ref=21A</description>
+        <match type="node" mode="and">
+            <tag k="highway" v="motorway_junction" match_id="h"/>
+            <tag k="ref" v="^(?!m*-?[0-9m]*[0-9][0-9m]*([.,][0-9m]*[0-9][0-9m]*)?$)(.+)$" match_id="v"/>
+        </match>
+        <output>
+            <copy-unmatched/>
+            <tag k="highway" v="motorway_junction"/>
+            <tag k="junction:ref" from_match="v" v="{2}"/>
+        </output>
+    </translation>
+
     <!-- relations blocking rendering -->
     <translation>
         <name>remove area=yes from place/MP</name>

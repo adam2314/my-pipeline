@@ -743,6 +743,9 @@
         <osm-tag key="pt_code" renderable="false" value="%s" />
         <osm-tag key="pt_ref" renderable="false" value="%s" />
         <osm-tag key="pt_ids" renderable="false" value="%s" />
+        <!-- A motorway exit's number (tag-transform.xml moves the junction node's ref here, with a
+             ";" after a number), for the app's "Take exit 21". -->
+        <osm-tag key="junction:ref" renderable="false" value="%s" />
     </pois>
     <ways>
         <osm-tag key="natural" value="cliff" zoom-appear="13" />
@@ -908,5 +911,17 @@
         <osm-tag key="pt_offset" renderable="false" value="r15" />
         <osm-tag key="pt_ref" renderable="false" value="%s" />
         <osm-tag key="pt_ids" renderable="false" value="%s" />
+        <!-- Lanes and signposts for the app's navigation (docs/NAVIGATION_SEARCH_PLAN.md in
+             MapAround, step 4): which way each lane goes ("left|through|through;right"), where a
+             road leads ("Haifa;Netanya", "1;"), and an exit's number. As text; tag-transform.xml
+             puts a ";" after a value the writer would read as a number. -->
+        <osm-tag key="turn:lanes" renderable="false" value="%s" />
+        <osm-tag key="turn:lanes:forward" renderable="false" value="%s" />
+        <osm-tag key="turn:lanes:backward" renderable="false" value="%s" />
+        <osm-tag key="destination" renderable="false" value="%s" />
+        <osm-tag key="destination:forward" renderable="false" value="%s" />
+        <osm-tag key="destination:backward" renderable="false" value="%s" />
+        <osm-tag key="destination:ref" renderable="false" value="%s" />
+        <osm-tag key="junction:ref" renderable="false" value="%s" />
     </ways>
 </tag-mapping>

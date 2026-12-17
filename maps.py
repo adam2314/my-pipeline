@@ -3,10 +3,12 @@
 MapAround's offline maps (github.com/adam2314/my-pipeline): OpenStreetMap extracts from
 Geofabrik, written as mapsforge .map files with the data the MapAround app's styles draw that the
 mapsforge.org maps leave out: marked hiking trails and public transport lines and stops (from the
-route relations, the lines' details in a .transit.json next to the map), cliffs, aretes and
-ridges, path and track grades, surfaces, 4x4-only tracks, fords, huts and more (see
-tag-mapping.xml). Run monthly on GitHub Actions (.github/workflows/maps.yml); the maps go to
-GitHub releases, listed in catalog.json for the app. See README.md.
+route relations, the lines' details in a .transit.json next to the map), roads' lanes and
+signposts, cliffs, aretes and ridges, path and track grades, surfaces, 4x4-only tracks, fords,
+huts and more (see tag-mapping.xml); and next to each map, a search index of its places, streets
+and house numbers (a .search file, search_index.py). Run monthly on GitHub Actions
+(.github/workflows/maps.yml); the maps go to GitHub releases, listed in catalog.json for the
+app. See README.md.
 
   maps.py setup   --tools DIR                    Osmosis and the mapsforge map writer
   maps.py land    --land DIR                     the coastline (land polygons) from osmdata.openstreetmap.de
@@ -35,6 +37,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import search_index
+
 HERE = Path(__file__).resolve().parent
 POLYS = HERE / "polys"  # the outlines of the regions cut out of a bigger extract (cuts.py)
 GEOFABRIK = "https://download.geofabrik.de/"
@@ -50,7 +54,9 @@ USER_AGENT = "MapAround-maps/1 (OpenStreetMap map builder)"
 # github.com/adam2314/maparound, shared/.../data/OfflineData.kt): keep the two the same.
 MARKER = "MapAround maps"
 # The number after the marker: what a map has (the app reads it). 2: the public transport lines and stops.
-COMMENT = f"Map data (c) OpenStreetMap contributors, ODbL. {MARKER} 2: marked trails, public transport, cliffs, path and track grades."
+# 3: the roads' lanes and signposts (turn:lanes, destination, destination:ref, junction:ref).
+COMMENT = (f"Map data (c) OpenStreetMap contributors, ODbL. {MARKER} 3: marked trails, public transport, lanes and "
+           "signposts, cliffs, path and track grades.")
 LANGUAGES = "en,nl,fr,de,it,es"  # as the mapsforge.org maps
 
 # Objects MapAround adds (land and sea, trail lines) get ids far above OpenStreetMap's.
@@ -840,6 +846,19 @@ def java_heap() -> str:
     return "8g"
 
 
+def search_indexes(pbf: Path, parts: list[tuple[Path, tuple]], date: str) -> list[Path]:
+    """
+    The map parts' search indexes (search_index.py), made in a process of their own: the memory
+    they take (2 GB for Israel's extract, more for bigger ones) is the system's again before the
+    map writer's Java needs it.
+    """
+    import concurrent.futures
+    import multiprocessing
+
+    with concurrent.futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as ex:
+        return ex.submit(search_index.build_parts, pbf, parts, date).result()
+
+
 def write_map(tools: Path, pbf: Path, extra: Path, out: Path, box, kind: str, heap: str, threads: int):
     """Osmosis with the mapsforge writer on the classpath (it registers itself as a plugin)."""
     s, w, n, e = box
@@ -963,6 +982,14 @@ def build_region(path: str, a, size: int | None = None) -> list[dict]:
         trails = trail_ways(pbf)
         borders = border_ways(pbf)
         transit = transit_data(pbf)
+        parts = [(out_dir / (file_name(path if len(boxes) == 1 else f"{path}-{i + 1}").removesuffix(".map") + ".search"), box)
+                 for i, box in enumerate(boxes)]
+        try:
+            indexes: list[Path | None] = search_indexes(pbf, parts, date)
+            log(f"  search index: {', '.join(f'{p.stat().st_size / MB:.1f} MB' for p in indexes)}")
+        except Exception as e:  # noqa: BLE001 - the maps without one: the app searches the map itself
+            log(f"  no search index: {e!r}")
+            indexes = [None] * len(boxes)
         kind = "ram" if size <= a.ram_mb * MB else "hd"
         results = []
         for i, box in enumerate(boxes):
@@ -995,6 +1022,10 @@ def build_region(path: str, a, size: int | None = None) -> list[dict]:
             if transit.lines:
                 side = write_transit(transit, out)
                 record["transit"] = {"file": side.name, "size": side.stat().st_size, "sha256": sha256_of(side)}
+            index = indexes[i]
+            if index:
+                record["search"] = {"file": index.name, "size": index.stat().st_size, "sha256": sha256_of(index),
+                                    "format": search_index.FORMAT}
             results.append(record)
             log(f"  wrote {out.name}: {out.stat().st_size / MB:.1f} MB")
         return results
@@ -1058,7 +1089,7 @@ def cmd_build(a):
         t = time.time()
         try:
             maps = build_region(path, a)
-            files = [Path(a.out) / m["file"] for m in maps] + [Path(a.out) / m["transit"]["file"] for m in maps if "transit" in m]
+            files = [Path(a.out) / f for m in maps for f in (m["file"], *(m[k]["file"] for k in ("transit", "search") if k in m))]
             if a.release:
                 upload(a.release, files)
                 for m in maps:
@@ -1267,6 +1298,10 @@ def cmd_catalog(a):
                 # The public transport lines' details (the app's Public transport layer).
                 **({"transit": {"url": url(m, m["transit"]["file"]), "size": m["transit"]["size"],
                                 "sha256": m["transit"]["sha256"]}} if "transit" in m else {}),
+                # The search index of the map's places, streets and house numbers (search_index.py).
+                **({"search": {"url": url(m, m["search"]["file"]), "size": m["search"]["size"],
+                               "sha256": m["search"]["sha256"], "format": m["search"].get("format", 1)}}
+                   if "search" in m else {}),
             } for m in rec["maps"]]
         elif r in plan["tooBig"]:
             by_region[r] = [{"region": r, "path": r, "status": "needs-funding", "osmBytes": plan["sizes"][r]}]

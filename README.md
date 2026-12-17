@@ -28,6 +28,14 @@ data MapAround's Topo style draws for the outdoors that those maps leave out:
     number and network are.
   - **Old apps:** the copies and stops have only `pt*` keys, so a style that doesn't know them
     draws nothing new.
+- **Lanes and signposts**, for the app's navigation: `turn:lanes` (and `:forward`,
+  `:backward`), `destination` (and `:forward`, `:backward`), `destination:ref` and `junction:ref`
+  on the roads, and a motorway exit's number (its junction node's `ref`) as `junction:ref`. All as
+  text: the map writer would drop a value it reads as a number, so such a value has a `;` after it
+  (`destination:ref=1;`), which the app leaves out.
+- **A search index** next to each map (`<map name>.search`): its named places, POIs, streets,
+  areas and trails in the region's languages, and its streets' house numbers, for offline search
+  of the whole region, with addresses ("Herzl 12 Haifa"). The format: [SEARCH_INDEX.md](SEARCH_INDEX.md).
 - **Cliffs, arêtes, ridges, earth banks**, bare rock, sand, shingle, glaciers, saddles, rocks,
   waterfalls.
 - **Paths and tracks**: `sac_scale` (hiking … difficult_alpine_hiking), `trail_visibility`,
@@ -154,6 +162,7 @@ as needing funding) or `--ram-mb` (written via disk instead).
   these.
 - `bbox`: south, west, north, east.
 - `transit`: the map's public transport side file (`url`, `size`, `sha256`), when it has lines.
+- `search`: the map's search index (`url`, `size`, `sha256`, `format`; [SEARCH_INDEX.md](SEARCH_INDEX.md)).
 - No `url`: not available, with `status` `needs-funding` or `unavailable` (not built yet, or its
   build failed and there's no earlier one).
 
@@ -173,8 +182,12 @@ These are shared with [MapAround](https://github.com/adam2314/maparound); change
   without marked trails, and regions only mapsforge.org has are listed the same way. A switch in
   the app shows the whole mapsforge.org list instead. An installed mapsforge.org map (no `MapAround
   maps` comment) is offered this one as an update.
-- The number after `MapAround maps` (2: public transport lines and stops), the `pt*` tags and the
-  `.transit.json` side file's format, for the app's Public transport layer.
+- The number after `MapAround maps` (2: public transport lines and stops; 3: lanes and
+  signposts), the `pt*` tags and the `.transit.json` side file's format, for the app's Public
+  transport layer.
+- The lane and signpost keys, and the `;` after a number-like value, for the app's navigation.
+- The `.search` index's format ([SEARCH_INDEX.md](SEARCH_INDEX.md)) and its words (the app
+  normalizes a query the same way), for the app's offline search.
 
 ## Building a region on your computer
 
@@ -190,6 +203,8 @@ Then copy `build/maps/europe__malta.map` to the phone and import it in MapAround
 folder button).
 
 Tests: `python -m unittest` (the parts that don't need Osmosis).
+
+A region's search index alone, from an extract: `python search_index.py extract.osm.pbf out.search [--box s,w,n,e]`.
 
 ## Weather
 
