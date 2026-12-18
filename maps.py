@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -72,8 +73,36 @@ def log(*a):
     print(*a, flush=True)
 
 
-def fetch(url: str, dest: Path, tries: int = 4) -> Path:
-    """Downloads [url] to [dest] (via a .part file), retrying network errors."""
+# When the job's time is up (time.time()): the map writer and osmium are stopped then, so the job
+# ends in time and says what it built and what not (`build` sets it; None: no limit).
+DEADLINE: float | None = None
+
+
+def run_tool(cmd: list[str]):
+    """[cmd], to its end or until [DEADLINE]: stopped then, as a RuntimeError the region's record keeps."""
+    timeout = None if DEADLINE is None else max(1.0, DEADLINE - time.time())
+    try:
+        subprocess.run(cmd, check=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"stopped at the job's time limit ({Path(cmd[0]).name} still running)") from None
+
+
+def retry_wait(attempt: int, e: Exception) -> float:
+    """
+    Seconds to wait before trying a download again: what the server asks for (Retry-After), else
+    30 s, 1, 2, 4 min, then 5: a server that's busy or limiting us gets the time to recover.
+    """
+    after = getattr(e, "headers", None) and e.headers.get("Retry-After")
+    if after and after.strip().isdigit():
+        return min(600.0, float(after))
+    return float(min(300, 30 * 2 ** attempt))
+
+
+def fetch(url: str, dest: Path, tries: int = 6) -> Path:
+    """
+    Downloads [url] to [dest] (via a .part file), retrying network and server errors; a file that
+    isn't there (404, 410) fails at once. The error says the address and what the server answered.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     for attempt in range(tries):
@@ -84,11 +113,40 @@ def fetch(url: str, dest: Path, tries: int = 4) -> Path:
             part.replace(dest)
             return dest
         except Exception as e:  # noqa: BLE001 - any network error: try again
-            if attempt == tries - 1:
-                raise
-            log(f"  retry {url}: {e}")
-            time.sleep(15 * (attempt + 1))
+            gone = isinstance(e, urllib.error.HTTPError) and e.code in (404, 410)
+            if gone or attempt == tries - 1:
+                raise RuntimeError(f"download of {url} failed: {e}") from e
+            wait = retry_wait(attempt, e)
+            log(f"  retry in {wait:.0f} s: {url}: {e}")
+            time.sleep(wait)
     return dest
+
+
+def geofabrik(path: str, suffix: str) -> str:
+    """
+    The address of [path]'s file ending in [suffix] on Geofabrik's download server, in the
+    region's own folder: asia/israel-and-palestine/israel-and-palestine-latest.osm.pbf (their
+    layout since 19 Nov 2026; the old addresses redirect there).
+    """
+    return f"{GEOFABRIK}{path}/{path.rsplit('/', 1)[-1]}{suffix}"
+
+
+def resolve(url: str, tries: int = 4) -> str:
+    """
+    Where [url] leads after its redirects. Geofabrik's "-latest" file leads to the dated file it
+    is today (alsace-261217.osm.pbf), which doesn't change: that file and its own checksum match,
+    also when the latest one is replaced between the two downloads.
+    """
+    for attempt in range(tries):
+        try:
+            req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return r.geturl()
+        except Exception as e:  # noqa: BLE001
+            if attempt == tries - 1 or (isinstance(e, urllib.error.HTTPError) and e.code in (404, 410)):
+                raise RuntimeError(f"no file at {url}: {e}") from e
+            time.sleep(retry_wait(attempt, e))
+    return url
 
 
 def head_size(url: str, tries: int = 4) -> int | None:
@@ -880,20 +938,27 @@ def write_map(tools: Path, pbf: Path, extra: Path, out: Path, box, kind: str, he
         f"comment={COMMENT}", "progress-logs=false",
     ]
     log("  " + " ".join(cmd[:2] + ["…"] + cmd[cmd.index("--mw"):]))
-    subprocess.run(cmd, check=True)
+    run_tool(cmd)
 
 
 # ---- one region ----------------------------------------------------------------------------------
 
 
 def extract(path: str, folder: Path) -> Path:
-    """Geofabrik's extract of [path], downloaded into [folder], its checksum checked."""
+    """
+    Geofabrik's extract of [path], downloaded into [folder], its checksum checked: today's dated
+    file with its own checksum ([resolve]), downloaded again once if they don't match.
+    """
     name = path.rsplit("/", 1)[-1]
-    pbf = fetch(GEOFABRIK + path + "-latest.osm.pbf", folder / f"{name}-latest.osm.pbf")
-    md5 = fetch(GEOFABRIK + path + "-latest.osm.pbf.md5", folder / f"{name}.md5").read_text().split()[0]
-    if md5_of(pbf) != md5:
-        raise RuntimeError("checksum mismatch")
-    return pbf
+    pbf = folder / f"{name}-latest.osm.pbf"
+    for attempt in range(2):
+        url = resolve(geofabrik(path, "-latest.osm.pbf"))
+        fetch(url, pbf)
+        md5 = fetch(url + ".md5", folder / f"{name}.md5").read_text().split()[0]
+        if md5_of(pbf) == md5:
+            return pbf
+        log(f"  checksum mismatch: {url}" + (", again" if attempt == 0 else ""))
+    raise RuntimeError(f"checksum mismatch: {url}")
 
 
 def cut_extracts(parent: str, a) -> tuple[dict[str, Path], str]:
@@ -948,8 +1013,8 @@ def cut_all(parent: str, a) -> tuple[dict[str, Path], str]:
         cfg = folder / f"cuts-{i}.json"
         cfg.write_text(json.dumps(config, indent=1))
         # --verbose: osmium says its peak memory at the end.
-        subprocess.run(["osmium", "extract", "--config", str(cfg), "--strategy", "smart", "--overwrite",
-                        "--no-progress", "--verbose", str(src)], check=True)
+        run_tool(["osmium", "extract", "--config", str(cfg), "--strategy", "smart", "--overwrite",
+                  "--no-progress", "--verbose", str(src)])
         log(f"  cut {' '.join(r.rsplit('/', 1)[-1] for r in group)} in {time.time() - t0:.0f} s")
     src.unlink()
     return files, date
@@ -974,14 +1039,25 @@ def build_region(path: str, a, size: int | None = None) -> list[dict]:
             poly = POLYS / f"{path}.poly"
         else:
             pbf = extract(path, work)
-            poly = fetch(GEOFABRIK + path + ".poly", work / f"{name}.poly")
+            poly = fetch(geofabrik(path, ".poly"), work / f"{name}.poly")
             date = data_date(pbf)
         size = pbf.stat().st_size
+        # How long each step took, minutes (in the record: what makes a slow region slow).
+        stages: dict[str, float] = {}
+        lap = [t0]
+
+        def stage(name: str):
+            now = time.time()
+            stages[name] = round(stages.get(name, 0) + (now - lap[0]) / 60, 1)
+            lap[0] = now
+
+        stage("data")
         boxes = poly_boxes(poly.read_text(encoding="utf-8", errors="replace"))
         log(f"  {size / MB:.0f} MB of OSM data from {date}, {len(boxes)} area(s)")
         trails = trail_ways(pbf)
         borders = border_ways(pbf)
         transit = transit_data(pbf)
+        stage("osm")
         parts = [(out_dir / (file_name(path if len(boxes) == 1 else f"{path}-{i + 1}").removesuffix(".map") + ".search"), box)
                  for i, box in enumerate(boxes)]
         try:
@@ -990,12 +1066,14 @@ def build_region(path: str, a, size: int | None = None) -> list[dict]:
         except Exception as e:  # noqa: BLE001 - the maps without one: the app searches the map itself
             log(f"  no search index: {e!r}")
             indexes = [None] * len(boxes)
+        stage("search")
         kind = "ram" if size <= a.ram_mb * MB else "hd"
         results = []
         for i, box in enumerate(boxes):
             area = path if len(boxes) == 1 else f"{path}-{i + 1}"
             extra = work / f"extra-{i}.osm.pbf"
             extra_for(box, Path(a.land), trails, borders, transit).write(extra)
+            stage("extra")
             out = out_dir / file_name(area)
             tmp = out.with_name(out.name + ".tmp")
             try:
@@ -1008,6 +1086,7 @@ def build_region(path: str, a, size: int | None = None) -> list[dict]:
                 tmp.unlink(missing_ok=True)
                 write_map(Path(a.tools), pbf, extra, tmp, box, "hd", a.heap or java_heap(), a.threads)
             tmp.replace(out)
+            stage("write")
             record = {
                 "region": path,
                 "path": area,
@@ -1018,6 +1097,7 @@ def build_region(path: str, a, size: int | None = None) -> list[dict]:
                 "bbox": [round(v, 6) for v in box],
                 "osmBytes": size,
                 "minutes": round((time.time() - t0) / 60, 1),
+                "stages": dict(stages),
             }
             if transit.lines:
                 side = write_transit(transit, out)
@@ -1057,58 +1137,102 @@ def time_needed(size: int, spent: float, built: int) -> float:
     return 1.5 * spent * size / built + 300
 
 
+def report(level: str, region: str, message: str):
+    """
+    [message] about [region] where anyone can read it on GitHub without the job's log (which needs
+    the repository's admin): an annotation of the job (error or warning; GitHub shows 10 of each a
+    step) and a line of the job's summary. Only on GitHub Actions.
+    """
+    if not os.environ.get("GITHUB_ACTIONS"):
+        return
+    def esc(s: str, prop: bool = False) -> str:
+        s = s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        return s.replace(":", "%3A").replace(",", "%2C") if prop else s
+    print(f"::{level} title={esc(region, True)}::{esc(message)}", flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(f"- {'❌' if level == 'error' else '⚠️'} `{region}`: {message.replace(chr(10), ' ')}\n")
+
+
 def cmd_build(a):
     """
     Builds a batch of the plan: each region's maps go to the release with a record of them
-    (<region>.json, which the catalog reads even when the job dies later), and to [a.results].
-    A region that wouldn't finish within [a.minutes] of the job isn't started: the job ends in time
-    and says what it built (a job the runner stops at its time limit reports nothing).
+    (<region>.json, which the catalog reads even when the job dies later), and to [a.results]. A
+    region that fails or isn't built gets <region>.error.json in the release instead, and says why
+    in the job's annotations and summary.
+    The job's time (a.minutes from its start: JOB_START, set by its first step, else now) is kept:
+    a region that wouldn't finish in what's left isn't started (from this job's pace, or how long it
+    took last time: the plan's "minutes"), but the first one always is; a region still being built
+    when the time is up is stopped. So the job ends in time and says what it built (a job the runner
+    stops at its own limit reports nothing).
     """
-    t0 = time.time()
+    global DEADLINE
+    t0 = float(os.environ.get("JOB_START") or time.time())
+    DEADLINE = t0 + a.minutes * 60
     plan = json.loads(Path(a.plan).read_text())
     regions = plan["batches"][a.batch]
     sizes = plan.get("sizes", {})
+    expected = plan.get("minutes", {})
     a.job = regions
     results_dir = Path(a.results)
     results_dir.mkdir(parents=True, exist_ok=True)
     spent, built = 0.0, 0
-    for path in regions:
+    for n, path in enumerate(regions):
         log(f"== {path}")
         record: dict = {"region": path}
         name = path.replace("/", "__") + ".json"
-        left = a.minutes * 60 - (time.time() - t0)
+        left = DEADLINE - time.time()
         parent = cut_from(path)
         cut = a.__dict__.get("cuts", {}).get(parent) if parent else None
         size = cut[0][path].stat().st_size if isinstance(cut, tuple) and cut[0].get(path, Path()).is_file() else sizes.get(path) or 0
-        need = time_needed(size, spent, built)
-        if need > left:
+        need = max(time_needed(size, spent, built), 60 * expected.get(path, 0))
+        t = time.time()
+        if n > 0 and need > left:
             log(f"  not started: {left / 60:.0f} min left of the job, about {need / 60:.0f} needed")
             record["error"] = f"not started: no time left in its job ({left / 60:.0f} min, about {need / 60:.0f} needed)"
-            (results_dir / name).write_text(json.dumps(record, indent=1))
-            continue
-        t = time.time()
-        try:
-            maps = build_region(path, a)
-            files = [Path(a.out) / f for m in maps for f in (m["file"], *(m[k]["file"] for k in ("transit", "search") if k in m))]
-            if a.release:
-                upload(a.release, files)
-                for m in maps:
-                    m["tag"] = a.release
-                for f in files:
-                    f.unlink()
-            record["maps"] = maps
-            spent += time.time() - t
-            built += sum(m["osmBytes"] for m in maps[:1])
-        except Exception as e:  # noqa: BLE001 - one region failing doesn't stop the others
-            log(f"  FAILED: {e}")
-            record["error"] = str(e)[:500]
-        (results_dir / name).write_text(json.dumps(record, indent=1))
-        if a.release and "maps" in record:
-            # Next to its maps in the release: the catalog finds them there if this job dies.
+        else:
             try:
-                upload(a.release, [results_dir / name])
-            except Exception as e:  # noqa: BLE001
-                log(f"  record not uploaded: {e}")
+                maps = build_region(path, a)
+                files = [Path(a.out) / f for m in maps for f in (m["file"], *(m[k]["file"] for k in ("transit", "search") if k in m))]
+                if a.release:
+                    upload(a.release, files)
+                    for m in maps:
+                        m["tag"] = a.release
+                    for f in files:
+                        f.unlink()
+                record["maps"] = maps
+                spent += time.time() - t
+                built += sum(m["osmBytes"] for m in maps[:1])
+            except Exception as e:  # noqa: BLE001 - one region failing doesn't stop the others
+                log(f"  FAILED: {e}")
+                record["error"] = str(e)[:500]
+        (results_dir / name).write_text(json.dumps(record, indent=1))
+        if "maps" in record:
+            # Next to its maps in the release: the catalog finds them there if this job dies.
+            if a.release:
+                try:
+                    upload(a.release, [results_dir / name])
+                except Exception as e:  # noqa: BLE001
+                    log(f"  record not uploaded: {e}")
+        else:
+            minutes = round((time.time() - t) / 60, 1)
+            report("warning" if record["error"].startswith("not started") else "error", path,
+                   record["error"] + (f" (after {minutes} min)" if minutes >= 1 else ""))
+            if a.release:
+                # Why, for anyone to read (the job's log needs the repository's admin). The
+                # catalog doesn't read these; a later build of the region doesn't remove it.
+                error = Path(a.out) / (path.replace("/", "__") + ".error.json")
+                error.parent.mkdir(parents=True, exist_ok=True)
+                error.write_text(json.dumps({
+                    **record, "minutes": minutes, "batch": a.batch, "run": os.environ.get("GITHUB_RUN_ID"),
+                    "at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }, indent=1))
+                try:
+                    upload(a.release, [error])
+                except Exception as e:  # noqa: BLE001
+                    log(f"  error record not uploaded: {e}")
+                error.unlink(missing_ok=True)
         shutil.rmtree(Path(a.out) / "tmp", ignore_errors=True)
     shutil.rmtree(Path(a.work) / "cuts", ignore_errors=True)
 
@@ -1155,39 +1279,82 @@ def cmd_land(a):
 # ---- planning: what to build, in which job ----------------------------------------------------
 
 
-def pack(sizes: dict[str, int], job_bytes: int) -> list[list[str]]:
-    """Regions shared out over jobs: first fit, biggest first, up to [job_bytes] of OSM data a job (a bigger region alone)."""
+def pack(sizes: dict[str, int], job_bytes: int, minutes: dict[str, float] | None = None,
+         job_minutes: float | None = None) -> list[list[str]]:
+    """
+    Regions shared out over jobs: first fit, longest first (by [minutes], else biggest), up to
+    [job_bytes] of OSM data and [job_minutes] of building a job (a bigger or longer region alone).
+    """
+    minutes = minutes or {}
     batches: list[list[str]] = []
     loads: list[int] = []
-    for r in sorted(sizes, key=lambda r: (-sizes[r], r)):
-        s = sizes[r]
+    times: list[float] = []
+    for r in sorted(sizes, key=lambda r: (-minutes.get(r, 0), -sizes[r], r)):
+        s, m = sizes[r], minutes.get(r, 0)
         for i in range(len(batches)):
-            if loads[i] + s <= job_bytes:
+            if loads[i] + s <= job_bytes and (job_minutes is None or times[i] + m <= job_minutes):
                 batches[i].append(r)
                 loads[i] += s
+                times[i] += m
                 break
         else:
             batches.append([r])
             loads.append(s)
+            times.append(m)
     return batches
 
 
-def jobs(sizes: dict[str, int], job_bytes: int) -> list[list[str]]:
+def jobs(sizes: dict[str, int], job_bytes: int, minutes: dict[str, float] | None = None,
+         job_minutes: float | None = None) -> list[list[str]]:
     """
     The regions shared out over jobs ([pack]), those cut out of one extract together in one job, so
-    it's downloaded and cut once ([sizes] gives each of them the whole extract's size).
+    it's downloaded and cut once ([sizes] gives each of them the whole extract's size; their
+    [minutes] add up).
     """
     units: dict[str, int] = {}
+    unit_minutes: dict[str, float] = {}
     members: dict[str, list[str]] = {}
     for r in sorted(sizes):
         parent = cut_from(r)
         u = f"cut:{parent}" if parent else r
         units[u] = sizes[r]
+        unit_minutes[u] = unit_minutes.get(u, 0) + (minutes or {}).get(r, 0)
         members.setdefault(u, []).append(r)
-    # A job's own extracts first, biggest first as packed: a cut that goes wrong doesn't take them
+    # A job's own extracts first, longest first as packed: a cut that goes wrong doesn't take them
     # with it.
     return [sorted((r for u in b for r in members[u]), key=lambda r: cut_from(r) is not None)
-            for b in pack(units, job_bytes)]
+            for b in pack(units, job_bytes, unit_minutes if minutes else None, job_minutes)]
+
+
+def last_minutes(dirs: list[Path]) -> dict[str, float]:
+    """
+    How long each region took when last built, minutes: from the records next to the maps in the
+    releases ([dirs], older first: a later record wins).
+    """
+    out: dict[str, float] = {}
+    for d in dirs:
+        for f in sorted(Path(d).glob("*.json")):
+            if f.name.endswith((".transit.json", ".error.json")):
+                continue
+            try:
+                rec = json.loads(f.read_text())
+                out[rec["region"]] = max(float(m["minutes"]) for m in rec["maps"])
+            except (ValueError, KeyError, TypeError):
+                continue
+    return out
+
+
+def expected_minutes(region: str, size: int, last: float | None) -> float:
+    """
+    How long [region] should take to build: as long as last time, else from its [size] (about 6.5
+    min a 100 MB in Dec 2026, a few minutes for a small one; a region cut out of a bigger extract,
+    whose size is the extract's, about 15).
+    """
+    if last is not None:
+        return last
+    if cut_from(region):
+        return 15.0
+    return round(3 + 8 * size / (100 * MB), 1)
 
 
 def cmd_plan(a):
@@ -1203,13 +1370,15 @@ def cmd_plan(a):
     for r in regions:
         src = cut_from(r) or r  # a region cut out of a bigger extract needs all of it
         if src not in heads:
-            heads[src] = head_size(GEOFABRIK + src + "-latest.osm.pbf")
+            heads[src] = head_size(geofabrik(src, "-latest.osm.pbf"))
             time.sleep(0.2)
         sizes[r] = heads[src]
     build = [r for r in regions if sizes[r] is not None and fits(r, sizes[r], a.max_mb * MB)]
     too_big = [r for r in regions if sizes[r] is not None and not fits(r, sizes[r], a.max_mb * MB)]
     missing = [r for r in regions if sizes[r] is None]
-    batches = jobs({r: sizes[r] for r in build}, a.job_mb * MB)
+    last = last_minutes([Path(d) for d in a.records or []])
+    minutes = {r: expected_minutes(r, sizes[r], last.get(r)) for r in build}
+    batches = jobs({r: sizes[r] for r in build}, a.job_mb * MB, minutes, a.job_minutes)
     loads = [sum({cut_from(r) or r: sizes[r] for r in b}.values()) for b in batches]  # an extract once a job
     if len(batches) > 250:
         raise SystemExit(f"{len(batches)} jobs: more than a workflow can run, raise --job-mb")
@@ -1221,11 +1390,15 @@ def cmd_plan(a):
         "regions": regions,
         "sizes": sizes,
         "batches": batches,
+        # What each region should take, minutes (as long as last time, or from its size): the
+        # jobs are filled with them, and `build` doesn't start one there's no time left for.
+        "minutes": minutes,
         "tooBig": too_big,
         "missing": missing,
     }
     Path(a.out).write_text(json.dumps(plan, indent=1))
-    log(f"{len(build)} regions to build in {len(batches)} jobs ({sum(loads) / (1 << 30):.1f} GB of OSM data); "
+    log(f"{len(build)} regions to build in {len(batches)} jobs ({sum(loads) / (1 << 30):.1f} GB of OSM data, "
+        f"about {sum(minutes.values()) / 60:.0f} h, {len(last)} regions' times from their last build); "
         f"{len(too_big)} too big: {' '.join(too_big)}; {len(missing)} missing: {' '.join(missing)}")
     gh_out = os.environ.get("GITHUB_OUTPUT")
     if gh_out:
@@ -1266,7 +1439,7 @@ def cmd_catalog(a):
         if getattr(a, "assets", None) and Path(a.assets).exists():
             assets = {x["name"]: x["size"] for x in json.loads(Path(a.assets).read_text()).get("assets", [])}
         for f in sorted(Path(a.release_results).glob("*.json")):
-            if f.name.endswith(".transit.json"):  # a map's public transport side file
+            if f.name.endswith((".transit.json", ".error.json")):  # a map's public transport side file, a failure
                 continue
             try:
                 rec = json.loads(f.read_text())
@@ -1367,6 +1540,9 @@ def main():
     s.add_argument("--only", help="space-separated region paths (default: all)")
     s.add_argument("--max-mb", type=int, default=1500, help="biggest OSM extract the free build machines take")
     s.add_argument("--job-mb", type=int, default=800, help="OSM data per job")
+    s.add_argument("--job-minutes", type=float, default=200,
+                   help="building per job, as long as the regions took last time (or would from their size)")
+    s.add_argument("--records", nargs="*", help="folders of the records of earlier builds, older first (the releases' <region>.json)")
     s.add_argument("--out", required=True)
     s.set_defaults(func=cmd_plan)
 
@@ -1385,8 +1561,9 @@ def main():
     s.add_argument("--batch", type=int, required=True)
     s.add_argument("--results", required=True)
     s.add_argument("--release", help="GitHub release tag to upload to (then the local files are deleted)")
-    s.add_argument("--minutes", type=float, default=325,
-                   help="the job's time: regions that wouldn't finish within it aren't started (the workflow stops jobs at 350)")
+    s.add_argument("--minutes", type=float, default=352,
+                   help="the job's time from its start (JOB_START): regions that wouldn't finish within it aren't started, "
+                        "a region still being built then is stopped (GitHub stops jobs at 360)")
     s.set_defaults(func=cmd_build)
 
     s = sub.add_parser("region")

@@ -362,6 +362,147 @@ class Plan(unittest.TestCase):
     def test_a_few_cuts_a_pass(self):
         self.assertGreaterEqual(maps.cuts_at_once(), 1)
 
+    def test_jobs_filled_by_time_too(self):
+        mb = maps.MB
+        # Ireland took 348 min for 400 MB, Malta and Gozo minutes: a slow region alone, longest first.
+        sizes = {"ie": 400 * mb, "a": 300 * mb, "b": 50 * mb, "c": 40 * mb}
+        minutes = {"ie": 348, "a": 30, "b": 150, "c": 30}  # c: 210 min with b and a
+        self.assertEqual([["ie"], ["b", "a"], ["c"]], maps.pack(sizes, 800 * mb, minutes, 200))
+        # Cut out of one extract: their minutes add up, and they stay together.
+        sizes = {"central-america/aruba": 700 * mb, "central-america/cayman-islands": 700 * mb, "europe/malta": 10 * mb}
+        minutes = {"central-america/aruba": 120, "central-america/cayman-islands": 70, "europe/malta": 20}
+        self.assertEqual([["central-america/aruba", "central-america/cayman-islands"], ["europe/malta"]],
+                         maps.jobs(sizes, 800 * mb, minutes, 200))
+
+    def test_minutes_from_the_last_build(self):
+        with tempfile.TemporaryDirectory() as d:
+            old, new = Path(d) / "previous", Path(d) / "current"
+            old.mkdir()
+            new.mkdir()
+            rec = lambda r, *m: json.dumps({"region": r, "maps": [{"minutes": x} for x in m]})
+            (old / "europe__ireland.json").write_text(rec("europe/ireland", 348.0))
+            (old / "north-america__us__alaska.json").write_text(rec("north-america/us/alaska", 120.5, 283.3))
+            (new / "europe__ireland.json").write_text(rec("europe/ireland", 300.0))  # a run by hand since
+            (new / "asia__israel.error.json").write_text(json.dumps({"region": "asia/israel", "error": "x"}))
+            (new / "europe__malta-latest.transit.json").write_text("{}")
+            (new / "broken.json").write_text("{")
+            last = maps.last_minutes([old, new])
+        self.assertEqual({"europe/ireland": 300.0, "north-america/us/alaska": 283.3}, last)
+        mb = maps.MB
+        self.assertEqual(300.0, maps.expected_minutes("europe/ireland", 400 * mb, 300.0))
+        self.assertEqual(15.0, maps.expected_minutes("central-america/aruba", 800 * mb, None))
+        self.assertAlmostEqual(35.0, maps.expected_minutes("europe/x", 400 * mb, None))
+
+
+class Downloads(unittest.TestCase):
+    def test_geofabriks_folders(self):
+        self.assertEqual("https://download.geofabrik.de/asia/israel-and-palestine/israel-and-palestine-latest.osm.pbf",
+                         maps.geofabrik("asia/israel-and-palestine", "-latest.osm.pbf"))
+        self.assertEqual("https://download.geofabrik.de/south-america/south-america.poly",
+                         maps.geofabrik("south-america", ".poly"))
+
+    def test_the_dated_file_with_its_own_checksum(self):
+        import hashlib
+        data = b"pbf"
+        calls = []
+
+        def fake_fetch(url, dest, tries=6):
+            calls.append(url)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data if url.endswith(".pbf") else
+                             f"{hashlib.md5(data).hexdigest()}  x-261217.osm.pbf\n".encode())
+            return dest
+
+        saved = maps.resolve, maps.fetch
+        maps.resolve = lambda url: url.replace("-latest", "-261217")
+        maps.fetch = fake_fetch
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                maps.extract("asia/x", Path(d))
+                self.assertEqual(["https://download.geofabrik.de/asia/x/x-261217.osm.pbf",
+                                  "https://download.geofabrik.de/asia/x/x-261217.osm.pbf.md5"], calls)
+                # A checksum that doesn't match: downloaded once more, then the region fails.
+                calls.clear()
+                data = b"pbf"
+                maps.fetch = lambda url, dest, tries=6: (calls.append(url), dest.write_bytes(
+                    b"pbf" if url.endswith(".pbf") else b"0" * 32))[1] and dest
+                with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                    maps.extract("asia/x", Path(d))
+                self.assertEqual(4, len(calls))
+        finally:
+            maps.resolve, maps.fetch = saved
+
+    def test_missing_file_fails_at_once_busy_server_waits(self):
+        import io
+        import urllib.error
+        waits = []
+        saved = maps.urllib.request.urlopen, maps.time.sleep
+
+        def gone(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO())
+
+        maps.time.sleep = waits.append
+        maps.urllib.request.urlopen = gone
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                with self.assertRaisesRegex(RuntimeError, "download of https://x/y failed: HTTP Error 404"):
+                    maps.fetch("https://x/y", Path(d) / "y")
+                self.assertEqual([], waits)
+
+                def busy(req, timeout=None):
+                    raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {"Retry-After": "90"}, io.BytesIO())
+
+                maps.urllib.request.urlopen = busy
+                with self.assertRaisesRegex(RuntimeError, "429"):
+                    maps.fetch("https://x/y", Path(d) / "y", tries=3)
+                self.assertEqual([90.0, 90.0], waits)
+        finally:
+            maps.urllib.request.urlopen, maps.time.sleep = saved
+        self.assertEqual([30.0, 60.0, 120.0, 240.0, 300.0, 300.0], [maps.retry_wait(i, OSError()) for i in range(6)])
+
+
+class Build(unittest.TestCase):
+    def test_a_tool_is_stopped_when_the_jobs_time_is_up(self):
+        import sys
+        import time
+        maps.DEADLINE = time.time() + 1
+        try:
+            t = time.time()
+            with self.assertRaisesRegex(RuntimeError, "stopped at the job's time limit"):
+                maps.run_tool([sys.executable, "-c", "import time; time.sleep(30)"])
+            self.assertLess(time.time() - t, 15)
+        finally:
+            maps.DEADLINE = None
+
+    def test_the_first_region_always_started_the_others_if_theres_time(self):
+        built = []
+
+        def fake_build(path, a):
+            built.append(path)
+            if path == "europe/b":
+                raise RuntimeError("download of https://x failed: HTTP Error 429: Too Many Requests")
+            return [{"file": "a.map", "osmBytes": 1, "minutes": 1}]
+
+        saved = maps.build_region
+        maps.build_region = fake_build
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                plan = Path(d) / "plan.json"
+                plan.write_text(json.dumps({"batches": [["europe/a", "europe/b", "europe/c"]],
+                                            "sizes": {}, "minutes": {"europe/a": 500, "europe/b": 1, "europe/c": 400}}))
+                a = argparse.Namespace(plan=str(plan), batch=0, results=str(Path(d) / "results"), release=None,
+                                       minutes=60, out=str(Path(d) / "out"), work=str(Path(d) / "work"))
+                maps.cmd_build(a)
+                records = {p.name: json.loads(p.read_text()) for p in (Path(d) / "results").glob("*.json")}
+        finally:
+            maps.build_region = saved
+            maps.DEADLINE = None
+        # a: longer than the job's time, but the first: started. b: failed, says why. c: no time for it.
+        self.assertEqual(["europe/a", "europe/b"], built)
+        self.assertIn("maps", records["europe__a.json"])
+        self.assertIn("429", records["europe__b.json"]["error"])
+        self.assertTrue(records["europe__c.json"]["error"].startswith("not started"))
+
 
 class Cuts(unittest.TestCase):
     """The outlines in polys/ (cuts.py) and the regions of regions.txt they make."""

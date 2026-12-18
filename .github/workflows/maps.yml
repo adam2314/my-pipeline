@@ -44,12 +44,38 @@ jobs:
         with:
           python-version: "3.12"
 
+      # How long each region took when last built: the records next to the maps in last month's
+      # release and this month's (a run by hand), so the jobs are filled by time as well as size.
+      - name: The last builds' times
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for which in previous current; do
+            if [ "$which" = previous ]; then
+              tag=$(date -u -d "$(date -u +%Y-%m-01) -1 month" +maps-%Y-%m)
+            else
+              tag=$(date -u +maps-%Y-%m)
+            fi
+            mkdir -p "records/$which"
+            names=$(gh release view "$tag" --json assets --jq \
+              '.assets[].name | select(endswith(".json") and (endswith(".transit.json") or endswith(".error.json") | not))' \
+              2>/dev/null) || { echo "$tag: no release"; continue; }
+            patterns=()
+            while read -r name; do [ -n "$name" ] && patterns+=(--pattern "$name"); done <<< "$names"
+            if [ ${#patterns[@]} -gt 0 ]; then
+              gh release download "$tag" "${patterns[@]}" --dir "records/$which" || true
+            fi
+            echo "$tag: $(ls "records/$which" | wc -l) records"
+          done
+
       - name: What to build, in which job
         id: plan
         env:
           ONLY: ${{ inputs.only }}
           MAX_MB: ${{ inputs.max_mb || '1500' }}
-        run: python maps.py plan --out plan.json --max-mb "$MAX_MB" --only "$ONLY"
+        run: >
+          python maps.py plan --out plan.json --max-mb "$MAX_MB" --only "$ONLY"
+          --records records/previous records/current
 
       - uses: actions/upload-artifact@v7
         with:
@@ -78,13 +104,18 @@ jobs:
     needs: plan
     if: needs.plan.outputs.batches != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    # GitHub's most for a job: maps.py stops building at 352 minutes from JOB_START and says what
+    # it built and what not, which a job stopped at this limit can't.
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       max-parallel: 20
       matrix:
         batch: ${{ fromJSON(needs.plan.outputs.batches) }}
     steps:
+      - name: The job's start (maps.py keeps to its time from here)
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v7
 
       - name: More disk space (preinstalled SDKs this job doesn't use)
@@ -104,7 +135,13 @@ jobs:
       - run: pip install osmium==4.* shapely==2.* pyshp==3.*
 
       # osmium-tool cuts the regions out of a bigger extract (polys/, cuts.py).
-      - run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+      # Again after a minute if Ubuntu's mirror fails (it did for one job in Dec 2026).
+      - run: |
+          for i in 1 2 3; do
+            sudo apt-get update -q && sudo apt-get install -y -q osmium-tool && exit 0
+            sleep 60
+          done
+          exit 1
 
       - uses: actions/cache@v6
         with:
@@ -170,11 +207,12 @@ jobs:
           mkdir -p results release-results
           # The records next to the month's maps: a job stopped at its time limit reports nothing,
           # but the maps it uploaded are there. Only the records (<region>.json), not the maps'
-          # public transport side files (<map>.transit.json).
+          # public transport side files (<map>.transit.json) or the failed regions' errors
+          # (<region>.error.json).
           gh release view "$TAG" --json assets > assets.json || echo '{"assets": []}' > assets.json
           records=()
           while read -r name; do records+=(--pattern "$name"); done < <(jq -r \
-            '.assets[].name | select(endswith(".json") and (endswith(".transit.json") | not))' assets.json)
+            '.assets[].name | select(endswith(".json") and (endswith(".transit.json") or endswith(".error.json") | not))' assets.json)
           if [ ${#records[@]} -gt 0 ]; then
             gh release download "$TAG" "${records[@]}" --dir release-results || true
           fi

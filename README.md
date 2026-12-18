@@ -61,8 +61,13 @@ maps can use them; the extra data shows with a style that draws it.
 
 [maps.py](maps.py), for each region in [regions.txt](regions.txt):
 
-1. Downloads the region's OpenStreetMap extract (`.osm.pbf`, checksum checked) and outline
-   (`.poly`) from [Geofabrik](https://download.geofabrik.de). A region with an outline of its own
+1. Downloads the region's OpenStreetMap extract (`.osm.pbf`) and outline (`.poly`) from
+   [Geofabrik](https://download.geofabrik.de), from the region's folder there
+   (`asia/israel-and-palestine/israel-and-palestine-latest.osm.pbf`, their layout since November
+   2026). The "latest" extract leads to the dated file it is today
+   (`israel-and-palestine-261217.osm.pbf`): that one is downloaded, with its own checksum, so the
+   two match also when Geofabrik replaces the latest one meanwhile. A busy server is given time
+   (what it asks for, else 30 s doubling to 5 min, six tries); a missing file fails at once. A region with an outline of its own
    in [polys/](polys) is cut out of the extract one level up instead, with
    [osmium](https://osmcode.org/osmium-tool/): the Caribbean islands out of Central America, South
    Georgia and the South Sandwich Islands out of South America, the Kerguelen Islands and the
@@ -104,13 +109,24 @@ makes them (run it again only to change the list).
 [.github/workflows/maps.yml](.github/workflows/maps.yml) runs on the 16th of each month on
 GitHub's free machines (4 CPUs, 16 GB of memory, up to 6 hours a job, 20 jobs at a time):
 
-- **plan**: the size of each region's extract (Geofabrik), and the regions shared out over jobs of
-  about 800 MB of OpenStreetMap data each.
+- **plan**: the size of each region's extract (Geofabrik), how long each took when last built
+  (the records in last month's release and this month's), and the regions shared out over jobs of
+  up to 800 MB of OpenStreetMap data and 200 minutes of building each, longest first: a region
+  that took long (Ireland: almost 6 hours for 400 MB, with its coast) gets a job of its own, and
+  doesn't take others down with it. A region not built before goes by its size (about 6.5 minutes
+  a 100 MB).
 - **build** (one job per batch): builds its regions and uploads each map to that month's release,
   **`maps-YYYY-MM`** (GitHub allows files up to 2 GiB each), with a record of it
-  (`<region>.json`: file, size, checksum, date, area). A region that fails doesn't stop the
-  others. A region that wouldn't finish within the job's 325 minutes, by the job's pace so far,
-  isn't started, so the job ends before GitHub stops it at 350 and reports what it built.
+  (`<region>.json`: file, size, checksum, date, area, and the minutes it took, each step's too:
+  `data`, `osm`, `search`, `extra`, `write`). A region that fails doesn't stop the others. The
+  job keeps to 352 minutes from its start (GitHub stops it at 360): a region that wouldn't finish
+  in what's left (by the job's pace, or how long it took last time) isn't started, though a job's
+  first region always is, and a region still being built then is stopped, so the job ends in time
+  and reports what it built.
+  A region that fails or isn't built gets **`<region>.error.json`** in the release instead (the
+  error, the minutes, the job, the run), and the job says why in its annotations and summary:
+  anyone can read those, unlike the job's log, which needs the repository's admin. (A later build
+  of the region doesn't remove its error file; the catalog doesn't read them.)
 - **catalog**: writes **`catalog.json`** to the **`maps-latest`** release
   (`https://github.com/adam2314/my-pipeline/releases/download/maps-latest/catalog.json`) and to the
   **`catalog`** branch (`https://raw.githubusercontent.com/adam2314/my-pipeline/catalog/catalog.json`,
