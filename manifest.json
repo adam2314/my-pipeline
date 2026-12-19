@@ -1,0 +1,18 @@
+{
+ "version": 1,
+ "feed": "2026-12-18T19:34",
+ "start": "2026-12-19",
+ "days": 14,
+ "file": "israel.transit.json.gz",
+ "size": 3531603,
+ "sha256": "12ca7f5fd9ec0be713986a9d06d65cf07fb9d359a0058ba6d75b27e2fc901c6b",
+ "bbox": [
+  29.49439,
+  34.28467,
+  33.2822,
+  35.83911
+ ],
+ "lines": 3099,
+ "stops": 30568,
+ "source": "Israel's National Public Transport Authority (Ministry of Transport), GTFS: https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip"
+}
